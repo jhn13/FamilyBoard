@@ -33,3 +33,7 @@ Kids tick a chore and it waits for a parent's OK. A parent approves it with the 
 4. On the board: Settings → Calendars → enter the family email and the app-specific password → Connect iCloud.
 
 Anyone can then tap Add on the calendar (or in the month view) to put an event into Josh's, Mum's or the Family calendar. The password is stored in the board's database and never sent back to any device; delete it at account.apple.com to cut the board off. For local testing, set `CALDAV_URL` in `.dev.vars` to point at any CalDAV server (Radicale works).
+
+## Bins, kit and countdowns
+
+Settings → Bins and dates. Bin days come from the Leeds Bins app's public lookup (bins.azurewebsites.net, the same source Home Assistant uses) by postcode, cached for 6 hours, with the last good dates kept if it's down. Kit reminders show the day's items until 3:30pm, then the next school day's. The strip shows the next birthday plus any countdowns. At night the screensaver adds bins going out, tomorrow's kit, the moon phase, sunrise and any AuroraWatch UK amber or red alert (Lancaster University; non-commercial use, credited on screen).

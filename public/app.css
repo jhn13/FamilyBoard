@@ -591,3 +591,52 @@ details.more summary { cursor: pointer; font-weight: 700; padding: 10px 0; color
   100% { transform: translateX(5%) rotate(-5deg) scaleY(1.1); opacity: .5; }
 }
 @media (prefers-reduced-motion: reduce) { .aurora, .tw { animation: none; } .aurora { opacity: .55; } }
+
+/* ---------- Coming up: bins, kit, birthdays ---------- */
+.strip { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 0 0; }
+.sc { --k: var(--chalk-2); display: inline-flex; align-items: center; gap: 8px; padding: 7px 15px 7px 12px; border-radius: 999px; font-size: 17px; line-height: 1.2;
+  background: var(--panel); border: 2px solid var(--line); white-space: nowrap; }
+.sc .em { font-size: 19px; line-height: 1; }
+.sc b { font-weight: 700; }
+.sc small { font-size: 12px; opacity: .65; margin-left: 2px; }
+.sc.kit { border-color: color-mix(in srgb, var(--k) 55%, transparent); background: color-mix(in srgb, var(--k) 10%, var(--panel)); }
+.sc.kit b { color: var(--k-ink, var(--chalk)); }
+.sc.date .num { font-family: var(--display); font-size: 1.15em; }
+.sc.alert { background: var(--yellow); border-color: var(--yellow); color: #1F2A44; font-weight: 600; }
+.sc.party { background: color-mix(in srgb, var(--k, #F0648A) 22%, var(--panel)); border-color: var(--k, #F0648A); font-weight: 700; }
+.sc.aurora-chip { background: #0A1638; border-color: #2DB56B; color: #B8F5D8; }
+.bin-dots { display: inline-flex; gap: 3px; }
+.bin-dots i { width: 13px; height: 16px; border-radius: 3px 3px 4px 4px; background: var(--b); box-shadow: inset 0 3px 0 rgba(255, 255, 255, .25); }
+@media (max-width: 760px) { .strip { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; } }
+
+/* on the daytime screensaver: bottom-right, opposite the clock */
+.idle-extra { position: absolute; right: calc(var(--gap) * 2); bottom: calc(var(--safe-b) + var(--gap) * 1.4 + 26px); display: flex; flex-direction: column; align-items: flex-end; gap: 8px; z-index: 2; max-width: 46%; }
+.idle-extra .sc { font-size: clamp(16px, 1.9vw, 21px); padding: 8px 16px 8px 13px; }
+#idle:not(.chalk):not(.night) .idle-extra .sc:not(.alert):not(.party) { background: rgba(10, 14, 28, .55); border-color: rgba(255, 255, 255, .18); color: #fff; -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }
+#idle:not(.chalk):not(.night) .idle-extra .sc.kit b { color: #fff; }
+#idle.chalk .idle-extra .sc { text-shadow: none; }
+
+/* at night: quiet lines at the top */
+#idle.night .idle-extra { left: 50%; right: auto; bottom: auto; top: calc(var(--safe-t) + 30px); transform: translateX(-50%); align-items: center; max-width: 90%; gap: 10px; color: #6E7CA8; font-size: 19px; text-align: center; }
+#idle.night.sky-black .idle-extra { color: #5E6E68; }
+.ne-sky { display: inline-flex; align-items: center; gap: 10px; }
+.ne-sky .moon { font-size: 24px; filter: grayscale(.3) brightness(.85); }
+.ne-sky .dot { width: 4px; height: 4px; border-radius: 50%; background: currentColor; opacity: .6; }
+.ne-ready { display: inline-flex; align-items: center; gap: 10px; color: #A8B4D8; font-weight: 600; }
+#idle.night.sky-black .ne-ready { color: #7F8F88; }
+.ne-aurora { display: flex; flex-direction: column; align-items: center; gap: 2px; font-family: var(--display); font-weight: 700; font-size: 26px; color: #7CF0BC; text-shadow: 0 0 24px rgba(60, 240, 160, .45); }
+
+.ne-aurora small { font-family: var(--body, inherit); font-weight: 400; font-size: 13px; opacity: .7; text-shadow: none; }
+
+/* settings */
+.rem-row { flex-wrap: wrap; gap: 8px; }
+.rem-row .input { width: auto; padding: 9px 12px; font-size: 17px; }
+.kit-row [data-f="who"] { width: 8em; }
+.kit-row [data-f="what"] { width: 10em; }
+.date-row [data-f="name"] { width: 9em; }
+.date-row [data-f="day"] { width: 5em; }
+.rem-row .chips { display: flex; gap: 6px; }
+.rem-row .chip { padding: 7px 11px; font-size: 15px; }
+.bin-list { margin: 4px 0 8px; padding-left: 20px; line-height: 1.7; }
+.aw-badge { display: inline-flex; align-items: center; gap: 6px; font-family: var(--body, inherit); font-size: 13px; font-weight: 600; opacity: .85; text-shadow: none; text-transform: none; }
+.aw-badge::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--aw); }

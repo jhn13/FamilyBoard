@@ -9,6 +9,9 @@ export const DEFAULT_SETTINGS = {
   album: "",            // iCloud shared album public link
   idleMinutes: 1,
   nightSky: "aurora",
+  binsPostcode: "",
+  kit: [],
+  dates: [],
   nightStart: "22:00",
   nightEnd: "06:30",
   slideSeconds: 20,
@@ -62,6 +65,22 @@ export async function getSettings(db) {
   if (!(s.v >= 2)) {
     if (s.idleMinutes === 3 || s.idleMinutes == null) s.idleMinutes = 1;
     s.v = 2;
+  }
+  // v3 (Nov 2026): bin days, kit days and countdowns, filled in with the family's own details.
+  if (!(s.v >= 3)) {
+    s.binsPostcode ??= "LS26 8WZ";
+    s.kit ??= [
+      { who: "Harry", what: "PE kit", days: "02" },
+      { who: "Ollie", what: "PE kit", days: "13" },
+    ];
+    s.dates ??= [
+      { name: "Christmas", date: "12-25", kind: "event" },
+      { name: "Ollie", date: "09-08", kind: "birthday" },
+      { name: "Harry", date: "11-05", kind: "birthday" },
+      { name: "Mummy", date: "06-17", kind: "birthday" },
+      { name: "Daddy", date: "01-13", kind: "birthday" },
+    ];
+    s.v = 3;
   }
   return { ...DEFAULT_SETTINGS, ...s };
 }

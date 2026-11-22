@@ -76,6 +76,7 @@ let SP = null;                // parent-only settings (calendar links, album) wh
 let CAL = { events: [], calendars: [], errors: [] };
 let PH = { photos: [] };
 let WX = null;
+let EX = null;                // bin days and the aurora alert
 let firstBuild = null;
 let lastJson = "";
 let parent = { pin: null, until: 0 };
@@ -231,6 +232,7 @@ function render() {
   if (!app.querySelector(".grid")) {
     app.innerHTML = `
       <header class="top" id="top"></header>
+      <div class="strip" id="strip" hidden></div>
       <div class="timers" id="timers" hidden></div>
       <main class="grid">
         <section class="col col-cal" id="col-cal" aria-label="Calendar"></section>
@@ -241,6 +243,7 @@ function render() {
   }
   $(".grid").classList.toggle("many", kids().length >= 3);
   renderTop();
+  renderStrip();
   renderTimers();
   renderCalendar();
   renderChores();
@@ -256,6 +259,139 @@ function clockParts(d = new Date()) {
 }
 function dateLong(d = new Date()) {
   return d.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" });
+}
+
+/* ---------------- Coming up: bins, kit, birthdays, aurora ---------------- */
+async function refreshExtras(fresh = false) {
+  try { EX = await api("/api/extras" + (fresh ? "?fresh=1" : "")); renderStrip(); if (idleOn) renderIdleInfo(); } catch {}
+}
+
+const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const BIN_NAMES = { BLACK: "Black", GREEN: "Green", BROWN: "Brown", FOOD: "Food" };
+const BIN_COLOURS = { BLACK: "#2B2F36", GREEN: "#2DB56B", BROWN: "#8A5A2B", FOOD: "#6BA539" };
+const mondayIndex = (d) => (d.getDay() + 6) % 7;
+const daysBetween = (a, b) => Math.round((Date.parse(b + "T12:00:00") - Date.parse(a + "T12:00:00")) / 864e5);
+const byName = (name) => (S?.people || []).find((p) => p.name.trim().toLowerCase() === String(name || "").trim().toLowerCase());
+const possessive = (n) => (/s$/i.test(n) ? n + "'" : n + "'s");
+
+function binsLabel(bins) {
+  const names = bins.map((b) => BIN_NAMES[b] || b.charAt(0) + b.slice(1).toLowerCase());
+  const food = names.includes("Food");
+  const wheelie = names.filter((n) => n !== "Food");
+  let t = wheelie.length ? `${wheelie.map((n, i) => (i ? n.toLowerCase() : n)).join(" and ")} bin${wheelie.length > 1 ? "s" : ""}` : "";
+  if (food) t = t ? `${t} and food caddy` : "Food caddy";
+  return t;
+}
+
+// The next bin collection, and how urgent it is right now
+function nextBins(now = new Date()) {
+  const list = EX?.bins?.collections || [];
+  if (!list.length) return null;
+  const today = isoDay(now);
+  const groups = {};
+  for (const c of list) (groups[c.date] ||= []).push(c.bin);
+  for (const date of Object.keys(groups).sort()) {
+    if (date < today) continue;
+    if (date === today && now.getHours() >= 12) continue;   // collected by now
+    const gap = daysBetween(today, date);
+    const label = binsLabel(groups[date]);
+    let when, tone = "";
+    if (gap === 0) { when = "today"; tone = "alert"; }
+    else if (gap === 1 && now.getHours() >= 12) { when = "out tonight"; tone = "alert"; }
+    else if (gap === 1) when = "tomorrow";
+    else if (gap < 7) when = WEEKDAYS[mondayIndex(new Date(date + "T12:00"))];
+    else when = new Date(date + "T12:00").toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
+    return { date, gap, bins: groups[date], label, when, tone };
+  }
+  return null;
+}
+
+// Kit for the next school day: today's until 3:30pm, then the next one
+function nextKit(now = new Date()) {
+  const kit = S?.settings?.kit || [];
+  if (!kit.length) return null;
+  let d = new Date(now), label;
+  const wd = mondayIndex(d);
+  if (wd <= 4 && d.getHours() * 60 + d.getMinutes() < 15 * 60 + 30) label = "today";
+  else {
+    do { d.setDate(d.getDate() + 1); } while (mondayIndex(d) > 4);
+    label = daysBetween(isoDay(now), isoDay(d)) === 1 ? "tomorrow" : WEEKDAYS[mondayIndex(d)];
+  }
+  const day = String(mondayIndex(d));
+  const items = kit.filter((k) => k.days.includes(day));
+  return items.length ? { label, items, iso: isoDay(d) } : null;
+}
+
+// Days until each date this year (or next), soonest first
+function upcomingDates(now = new Date()) {
+  const today = isoDay(now);
+  return (S?.settings?.dates || []).map((d) => {
+    let iso = `${now.getFullYear()}-${d.date}`;
+    if (iso < today) iso = `${now.getFullYear() + 1}-${d.date}`;
+    return { ...d, iso, days: daysBetween(today, iso) };
+  }).sort((a, b) => a.days - b.days);
+}
+
+function dateText(d) {
+  if (d.kind === "birthday") {
+    if (d.days === 0) return `Happy birthday ${d.name}!`;
+    if (d.days === 1) return `${possessive(d.name)} birthday tomorrow`;
+    return `${possessive(d.name)} birthday in <b class="num">${d.days}</b> days`;
+  }
+  if (d.days === 0) return /christmas/i.test(d.name) ? "Happy Christmas!" : `${esc(d.name)} today`;
+  if (d.days === 1) return `${esc(d.name)} tomorrow`;
+  return `${esc(d.name)} in <b class="num">${d.days}</b> days`;
+}
+
+const auroraOn = () => ["amber", "red"].includes(EX?.aurora?.status);
+function auroraText() {
+  return EX.aurora.status === "red" ? "Northern lights likely tonight. Look north!" : "Northern lights possible tonight. Look north";
+}
+// AuroraWatch UK asks for its own alert names and colours
+const auroraCredit = () => `<span class="aw-badge" style="--aw:${EX.aurora.status === "red" ? "#FF0000" : "#FF9900"}">AuroraWatch UK ${EX.aurora.status} alert</span>`;
+
+function stripItems(now = new Date()) {
+  const out = [];
+  const b = nextBins(now);
+  if (b) out.push({ cls: `bin ${b.tone}`, html: `<span class="bin-dots">${b.bins.map((x) => `<i style="--b:${BIN_COLOURS[x] || "#888"}"></i>`).join("")}</span>${esc(b.label)} <b>${esc(b.when)}</b>` });
+  const k = nextKit(now);
+  if (k) for (const it of k.items) {
+    const p = byName(it.who);
+    out.push({ cls: "kit", style: p ? `--k:${esc(pc(p.colour))}` : "", html: `${p?.emoji ? `<span class="em">${esc(p.emoji)}</span>` : ""}${it.who ? `<b>${esc(it.who)}</b> ` : ""}${esc(it.what)} ${esc(k.label)}` });
+  }
+  const dates = upcomingDates(now);
+  const bday = dates.find((d) => d.kind === "birthday");
+  if (bday) { const p = byName(bday.name); out.push({ cls: `date${bday.days === 0 ? " party" : ""}`, style: p ? `--k:${esc(pc(p.colour))}` : "", html: `<span class="em">🎂</span>${dateText({ ...bday, name: esc(bday.name) })}` }); }
+  for (const d of dates.filter((d) => d.kind !== "birthday").slice(0, 2)) {
+    out.push({ cls: `date${d.days === 0 ? " party" : ""}`, html: `<span class="em">${/christmas/i.test(d.name) ? "🎄" : "📅"}</span>${dateText(d)}` });
+  }
+  if (auroraOn() && (now.getHours() >= 16 || now.getHours() < 6)) {
+    out.push({ cls: "aurora-chip", html: `<span class="em">✨</span>${auroraText()} ${auroraCredit()}` });
+  }
+  return out;
+}
+
+function renderStrip() {
+  const el = $("#strip");
+  if (!el || !S) return;
+  const items = stripItems();
+  el.hidden = !items.length;
+  const html = items.map((i) => `<div class="sc ${i.cls}"${i.style ? ` style="${i.style}"` : ""}>${i.html}</div>`).join("");
+  if (el.innerHTML !== html) el.innerHTML = html;
+}
+
+// Moon phase from the mean lunar month, counted from a known new moon (6 Jan 2000, 18:14 UTC)
+function moonPhase(d = new Date()) {
+  const syn = 29.530588853;
+  const age = (((d - Date.UTC(2000, 0, 6, 18, 14)) / 864e5) % syn + syn) % syn;
+  const i = Math.floor((age / syn) * 8 + 0.5) % 8;
+  return { icon: ["🌑", "🌒", "🌓", "🌔", "🌕", "🌖", "🌗", "🌘"][i], name: ["New moon", "Waxing crescent", "First quarter", "Waxing gibbous", "Full moon", "Waning gibbous", "Last quarter", "Waning crescent"][i] };
+}
+
+function nextSunrise(now = new Date()) {
+  const list = WX?.daily?.sunrise || [];
+  for (const t of list) { const d = new Date(t); if (d > now) return d; }
+  return null;
 }
 
 function renderTop() {
@@ -1051,7 +1187,7 @@ async function openSettings(which) {
 }
 function closeSettings() { $(".settings")?.remove(); SP = null; refreshCalendar(); }
 
-const TABS = [["family", "Family"], ["chores", "Chores"], ["money", "Pocket money"], ["calendars", "Calendars"], ["photos", "Photos"], ["screen", "Screen"], ["siri", "Siri"], ["security", "PIN and devices"]];
+const TABS = [["family", "Family"], ["chores", "Chores"], ["money", "Pocket money"], ["calendars", "Calendars"], ["photos", "Photos"], ["screen", "Screen"], ["reminders", "Bins and dates"], ["siri", "Siri"], ["security", "PIN and devices"]];
 
 function renderSettings() {
   const wrap = $(".settings");
@@ -1068,7 +1204,56 @@ function renderSettings() {
 
 const swatches = (sel, name = "colour") => `<div class="swatches" data-swatches="${name}">${COLOURS.map((c) => `<button class="swatch" style="--k:${c}" data-colour="${c}" aria-pressed="${c.toLowerCase() === (sel || "").toLowerCase()}" aria-label="Colour ${c}"></button>`).join("")}</div>`;
 
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+function kitRow(k = { who: "", what: "", days: "" }) {
+  return `<div class="row rem-row kit-row">
+    <input class="input" data-f="who" value="${esc(k.who)}" maxlength="30" placeholder="Who" list="people-list" aria-label="Who">
+    <input class="input" data-f="what" value="${esc(k.what)}" maxlength="40" placeholder="PE kit" aria-label="What to remember">
+    <div class="chips" data-group="kitdays">${DAY_NAMES.slice(0, 5).map((d, i) => `<button class="chip" data-v="${i}" aria-pressed="${k.days.includes(String(i))}">${d}</button>`).join("")}</div>
+    <button class="small-btn danger" data-x="rem-del" aria-label="Remove">Remove</button></div>`;
+}
+function dateRow(d = { name: "", date: "", kind: "birthday" }) {
+  const [mm, dd] = (d.date || "-").split("-");
+  return `<div class="row rem-row date-row">
+    <input class="input" data-f="name" value="${esc(d.name)}" maxlength="40" placeholder="Name" aria-label="Name">
+    <input class="input" data-f="day" type="number" min="1" max="31" value="${dd ? +dd : ""}" placeholder="Day" aria-label="Day">
+    <select class="input" data-f="month" aria-label="Month">${MONTHS.map((m, i) => `<option value="${pad2(i + 1)}" ${+mm === i + 1 ? "selected" : ""}>${m}</option>`).join("")}</select>
+    <select class="input" data-f="kind" aria-label="Type"><option value="birthday" ${d.kind === "birthday" ? "selected" : ""}>Birthday</option><option value="event" ${d.kind !== "birthday" ? "selected" : ""}>Countdown</option></select>
+    <button class="small-btn danger" data-x="rem-del" aria-label="Remove">Remove</button></div>`;
+}
+
 const PANES = {
+  reminders() {
+    const s = SP || S.settings;
+    const b = EX?.bins;
+    let binStatus = "";
+    if (s.binsPostcode) {
+      const groups = {};
+      for (const c of b?.collections || []) (groups[c.date] ||= []).push(c.bin);
+      const next = Object.keys(groups).sort().slice(0, 4).map((d) => `<li><b>${new Date(d + "T12:00").toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" })}</b>: ${esc(binsLabel(groups[d]))}</li>`).join("");
+      binStatus = !b ? `<p class="meta">Checking bin days…</p>`
+        : `${b.error ? `<p class="err">${esc(b.error)}${b.stale ? " Showing the last dates it gave." : ""}</p>` : ""}${next ? `<ul class="bin-list">${next}</ul>${b.street ? `<p class="meta">From the Leeds Bins app's lookup for ${esc(b.street)}.</p>` : ""}` : ""}`;
+    }
+    return `<h3>Bins and dates</h3><p class="lead">These show along the top of the board and on the screensaver.</p>
+      <h4 class="sub">Bin days</h4>
+      <div class="form-card">
+        <label class="field"><span>Postcode</span><input class="input" id="s-bins" value="${esc(s.binsPostcode || "")}" maxlength="10" placeholder="LS26 8WZ" autocapitalize="characters" style="max-width:12em"></label>
+        ${binStatus}
+        <p class="meta">The board says "out tonight" from midday the day before a collection.</p>
+      </div>
+      <h4 class="sub">Things to take to school</h4>
+      <p class="lead">Shows the day's kit until 3:30pm, then the next school day's.</p>
+      <datalist id="people-list">${(S.people || []).map((p) => `<option value="${esc(p.name)}">`).join("")}</datalist>
+      <div id="kit-rows">${(s.kit || []).map(kitRow).join("")}</div>
+      <button class="small-btn" data-x="kit-add">Add a reminder</button>
+      <h4 class="sub">Birthdays and countdowns</h4>
+      <p class="lead">The board shows the next birthday, plus any countdowns.</p>
+      <div id="date-rows">${(s.dates || []).map(dateRow).join("")}</div>
+      <button class="small-btn" data-x="date-add">Add a date</button>
+      <p class="err" id="rem-err"></p>
+      <div class="sheet-actions" style="justify-content:flex-start"><button class="pill-btn yellow" data-x="rem-save">Save</button></div>`;
+  },
+
   family() {
     const rows = S.people.map((p) => `<div class="row" data-person="${p.id}">
       <input class="input" style="width:64px;text-align:center" data-f="emoji" value="${esc(p.emoji || "")}" maxlength="8" aria-label="Emoji" placeholder="🙂">
@@ -1368,6 +1553,29 @@ document.addEventListener("click", async (e) => {
         if (r) { SP = r.state.settings; renderSettings(); toast("Signed out of iCloud"); refreshCalendar(true); }
       });
       break;
+    case "kit-add": $("#kit-rows").insertAdjacentHTML("beforeend", kitRow()); $("#kit-rows .rem-row:last-child [data-f=who]").focus(); break;
+    case "date-add": $("#date-rows").insertAdjacentHTML("beforeend", dateRow()); $("#date-rows .rem-row:last-child [data-f=name]").focus(); break;
+    case "rem-del": btn.closest(".rem-row").remove(); break;
+    case "rem-save": {
+      const kit = $$(".kit-row").map((r) => ({ who: $('[data-f="who"]', r).value.trim(), what: $('[data-f="what"]', r).value.trim(),
+        days: $$('.chip[aria-pressed="true"]', r).map((c) => c.dataset.v).join("") })).filter((k) => k.what || k.who);
+      const dates = $$(".date-row").map((r) => {
+        const day = Math.round(+$('[data-f="day"]', r).value), month = $('[data-f="month"]', r).value;
+        const max = new Date(2024, +month, 0).getDate();   // a leap year, so 29 February is allowed
+        return { name: $('[data-f="name"]', r).value.trim(), date: day >= 1 && day <= max ? `${month}-${pad2(day)}` : "", kind: $('[data-f="kind"]', r).value };
+      }).filter((d) => d.name || d.date);
+      const err = $("#rem-err");
+      if (kit.some((k) => !k.what || !k.days)) { err.textContent = "Each reminder needs what to take and at least one day."; return; }
+      if (dates.some((d) => !d.name || !d.date)) { err.textContent = "Each date needs a name and a real day of the month."; return; }
+      const pc0 = (SP || S.settings).binsPostcode || "";
+      const postcode = $("#s-bins").value.trim().toUpperCase();
+      if (await saveSettings({ binsPostcode: postcode, kit, dates })) {
+        toast("Saved");
+        renderStrip();
+        if (postcode.replace(/\s/g, "") !== pc0.replace(/\s/g, "")) { EX = null; renderSettings(); await refreshExtras(true); renderSettings(); }
+      }
+      break;
+    }
     case "night-preview": {
       // shows the night screen with the sky picked above, without saving; any tap wakes it
       const pick = $('[data-group="sky"] .chip[aria-pressed="true"]')?.dataset.v || "aurora";
@@ -1491,6 +1699,15 @@ function renderIdleInfo() {
   let info = $(".idle-info", box);
   if (!info) { info = document.createElement("div"); info.className = "idle-info"; box.appendChild(info); }
   info.innerHTML = `<div class="idle-clock">${c.hm}<span class="ampm">${c.ampm}</span></div><div class="idle-date">${dateLong()}</div>${next}`;
+  // Bins, kit and countdowns
+  let ex = $(".idle-extra", box);
+  if (!ex) { ex = document.createElement("div"); ex.className = "idle-extra"; box.appendChild(ex); }
+  ex.innerHTML = box.classList.contains("night") ? nightExtras() : stripItems().map((i) => `<div class="sc ${i.cls}"${i.style ? ` style="${i.style}"` : ""}>${i.html}</div>`).join("");
+  // the real northern lights switch on the animated ones
+  if (box.classList.contains("night") && auroraOn() && !$(".aurora", box) && box.classList.contains("sky-stars")) {
+    box.classList.replace("sky-stars", "sky-aurora");
+    $(".sky", box)?.insertAdjacentHTML("afterbegin", `<div class="aurora a1"></div><div class="aurora a2"></div><div class="aurora a3"></div>`);
+  }
   // Running timers sit top-left, big enough to read across the kitchen
   let tbox = $(".idle-timers", box);
   const ts = liveTimers();
@@ -1578,6 +1795,20 @@ function drawStars(cv) {
     g.fillStyle = `rgba(${tints[i % 4]},${(.25 + Math.random() * .6) * fade})`;
     g.beginPath(); g.arc(x, y, r, 0, 7); g.fill();
   }
+}
+
+function nightExtras(now = new Date()) {
+  const lines = [];
+  if (auroraOn()) lines.push(`<div class="ne-aurora">${auroraText()}${auroraCredit()}</div>`);
+  // what to get ready for the morning
+  const b = nextBins(now);
+  if (b && b.tone === "alert") lines.push(`<div class="ne-ready"><span class="bin-dots">${b.bins.map((x) => `<i style="--b:${BIN_COLOURS[x] || "#888"}"></i>`).join("")}</span>${esc(b.label)} ${b.gap === 0 ? "today" : "out tonight"}</div>`);
+  const k = nextKit(now);
+  const morning = isoDay(new Date(now.getTime() + (now.getHours() < 12 ? 0 : 864e5)));
+  if (k && k.iso === morning) lines.push(`<div class="ne-ready">${now.getHours() < 12 ? "Today" : "Tomorrow"}: ${k.items.map((i) => `${esc(i.who)} ${esc(i.what)}`).join(", ")}</div>`);
+  const m = moonPhase(now), sr = nextSunrise(now);
+  lines.push(`<div class="ne-sky"><span class="moon">${m.icon}</span>${m.name}${sr ? ` <span class="dot"></span> Sunrise ${timeText(sr).t}${timeText(sr).ap}` : ""}</div>`);
+  return lines.join("");
 }
 
 function startIdle(preview = false) {
@@ -1744,6 +1975,7 @@ async function boot() {
   refreshCalendar();
   refreshWeather();
   refreshPhotos();
+  refreshExtras();
 }
 
 boot().catch(() => {
@@ -1754,4 +1986,8 @@ setInterval(() => { if (document.visibilityState === "visible" && !gateShown) re
 setInterval(() => !gateShown && refreshCalendar(), 10 * 60e3);
 setInterval(() => !gateShown && refreshWeather(), 15 * 60e3);
 setInterval(() => !gateShown && refreshPhotos(), 30 * 60e3);
+setInterval(() => !gateShown && refreshExtras(), 10 * 60e3);
+// the strip changes with the time of day (bins out tonight, kit for tomorrow)
+let stripMinute = -1;
+setInterval(() => { const m = Math.floor(Date.now() / 60000); if (m !== stripMinute) { stripMinute = m; renderStrip(); } }, 5000);
 setInterval(tickClock, 1000);

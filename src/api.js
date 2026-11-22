@@ -3,7 +3,7 @@ import { json, id, nowIso, getSettings, getMeta, setMeta, localDay, addDays, DEF
 import { checkPin, setPin, validPin } from "./auth.js";
 import { discover, addEvent } from "./caldav.js";
 
-export const BUILD = "2026-11-20.4";
+export const BUILD = "2026-11-22.1";
 
 const COLOURS = ["#F0648A", "#2E9BE6", "#F2B320", "#2DB56B", "#8C62E8", "#F5823A"];
 const str = (v, max = 120) => (typeof v === "string" ? v.trim().slice(0, max) : "");
@@ -333,6 +333,21 @@ export async function handleDo(request, env) {
       for (const k of ["nightStart", "nightEnd"]) if (k in s && /^([01]\d|2[0-3]):[0-5]\d$/.test(s[k] || "")) next[k] = s[k];
       if ("nightOff" in s) next.nightOff = !!s.nightOff;
       if ("nightSky" in s) next.nightSky = ["aurora", "stars", "black"].includes(s.nightSky) ? s.nightSky : "aurora";
+      if ("binsPostcode" in s) next.binsPostcode = str(s.binsPostcode, 10).toUpperCase();
+      if (Array.isArray(s.kit)) {
+        next.kit = s.kit.slice(0, 30).map((k) => ({
+          who: str(k.who, 30),
+          what: str(k.what, 40),
+          days: [...new Set(String(k.days || "").replace(/[^0-6]/g, ""))].sort().join(""),
+        })).filter((k) => k.what && k.days);
+      }
+      if (Array.isArray(s.dates)) {
+        next.dates = s.dates.slice(0, 30).map((d) => ({
+          name: str(d.name, 40),
+          date: /^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(d.date || "") ? d.date : "",
+          kind: d.kind === "birthday" ? "birthday" : "event",
+        })).filter((d) => d.name && d.date);
+      }
       await setMeta(db, "settings", JSON.stringify(next));
       break;
     }
