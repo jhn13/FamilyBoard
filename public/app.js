@@ -1074,11 +1074,17 @@ const ask = { el: null, close: null, history: [], state: "", rec: null, idleTime
 
 // One audio context for the microphone and Claude's voice. The iPad only lets it run if it's
 // started during a tap, so every button that leads to listening or speaking calls this first.
-let voiceCtx = null;
+let voiceCtx = null, voiceEl = null;
+const SILENT_MP3 = "data:audio/mpeg;base64,SUQzBAAAAAAAI1RTU0UAAAAPAAADTGF2ZjYwLjE2LjEwMAAAAAAAAAAAAAAA//OEwAAAAAAAAAAAAEluZm8AAAAPAAAABQAAAqAAbW1tbW1tbW1tbW1tbW1tbW1tbZKSkpKSkpKSkpKSkpKSkpKSkpKStra2tra2tra2tra2tra2tra2trbb29vb29vb29vb29vb29vb29vb2///////////////////////////AAAAAExhdmM2MC4zMQAAAAAAAAAAAAAAACQEUAAAAAAAAAKgvT9A1gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA//NExAAAAANIAAAAAExBTUUzLjEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMu//NExFMAAANIAAAAADEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVTEFNRTMu//NExKYAAANIAAAAADEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NExKwAAANIAAAAAFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV//NExKwAAANIAAAAAFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV";
 function wakeVoiceAudio() {
   try {
     if (!voiceCtx || voiceCtx.state === "closed") voiceCtx = new (window.AudioContext || window.webkitAudioContext)();
     if (voiceCtx.state !== "running") voiceCtx.resume();
+  } catch {}
+  // Claude's voice plays through one audio element, unlocked here during the tap so it can play later
+  try {
+    if (!voiceEl) { voiceEl = new Audio(); voiceEl.setAttribute("playsinline", ""); voiceEl.preload = "auto"; }
+    if (!ask.src) { voiceEl.src = SILENT_MP3; const p = voiceEl.play(); p?.catch?.(() => {}); }
   } catch {}
   return voiceCtx;
 }
@@ -1252,20 +1258,21 @@ async function speak(text) {
   speakDevice(text);
 }
 
-// Fetches the reply as an MP3 in the chosen natural voice and plays it
-async function playVoice(text, voice) {
-  const ctx = wakeVoiceAudio();
-  const res = await fetch("/api/speak", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text, voice }) });
-  if (!res.ok) throw new Error("voice");
-  const buf = await ctx.decodeAudioData(await res.arrayBuffer());
-  if (ctx.state !== "running") await ctx.resume();
-  return new Promise((resolve) => {
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    src.connect(ctx.destination);
-    src.onended = () => { if (ask.src === src) ask.src = null; resolve(); };
-    ask.src = src;
-    src.start();
+// Plays the reply in the chosen voice. The audio is streamed, so it starts as soon as the first part arrives.
+function playVoice(text, voice) {
+  wakeVoiceAudio();
+  const el = voiceEl;
+  return new Promise((resolve, reject) => {
+    let started = false;
+    const done = (ok) => { el.onended = el.onerror = el.onplaying = null; clearTimeout(guard); if (ask.src === el) ask.src = null; ok ? resolve() : reject(new Error("voice")); };
+    const guard = setTimeout(() => { if (!started) { el.pause(); done(false); } }, 12000);
+    el.onplaying = () => { started = true; };
+    el.onended = () => done(true);
+    el.onerror = () => done(false);
+    ask.src = el;
+    el.src = `/api/speak?v=${encodeURIComponent(voice)}&t=${encodeURIComponent(text)}`;
+    const p = el.play();
+    p?.catch?.(() => done(false));
   });
 }
 
@@ -1283,7 +1290,7 @@ function speakDevice(text) {
 }
 function stopSpeaking() {
   try { speechSynthesis.cancel(); } catch {}
-  try { ask.src?.stop(); } catch {}
+  try { if (ask.src) { ask.src.onended?.(); ask.src.pause(); } } catch {}
   ask.src = null;
 }
 
@@ -1547,7 +1554,7 @@ const PANES = {
       <div class="form-card" id="cl-form">
         <label class="field"><span>${s.claudeOn ? "Replace the API key" : "API key"}</span><input class="input" data-f="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-ant-…"></label>
         <div class="field"><span>Model</span><div class="chips" data-group="clmodel" data-single>${models.map(([v, l]) => `<button class="chip" data-v="${v}" aria-pressed="${(s.claudeModel || "claude-haiku-5-5") === v}">${l}</button>`).join("")}</div></div>
-        <div class="field"><span>Voice</span><div class="chips voice-chips" data-group="clvoice" data-single>${CLAUDE_VOICES.map(([v, l]) => `<button class="chip" data-v="${v}" aria-pressed="${(s.claudeVoice || "pandora") === v}">${l}</button>`).join("")}</div>
+        <div class="field"><span>Voice</span><div class="chips voice-chips" data-group="clvoice" data-single>${s.elevenVoice ? `<button class="chip" data-v="eleven" aria-pressed="${s.claudeVoice === "eleven"}">${esc(s.elevenVoice.name)} (ElevenLabs)</button>` : ""}${CLAUDE_VOICES.map(([v, l]) => `<button class="chip" data-v="${v}" aria-pressed="${(s.claudeVoice || "pandora") === v}">${l}</button>`).join("")}</div>
           <button class="small-btn" data-x="cl-sample" style="margin-top:10px">Play a sample</button></div>
         <label class="toggle"><input type="checkbox" data-f="search" ${s.claudeSearch !== false ? "checked" : ""}> Let Claude search the web for things like news, sport and opening times</label>
         <p class="meta">Each question costs a fraction of a penny. A web search adds about 1p.</p>
@@ -1555,7 +1562,21 @@ const PANES = {
         <div class="sheet-actions" style="justify-content:flex-start;flex-wrap:wrap"><button class="pill-btn yellow" data-x="cl-save">${s.claudeOn ? "Save" : "Connect"}</button>
           ${s.claudeOn ? `<button class="pill-btn quiet danger-text" data-x="cl-off">Disconnect</button>` : ""}</div>
       </div>
-      <p class="meta">The key is kept on the board's server and never shown again. You can delete it any time at platform.claude.com.</p>`;
+      <p class="meta">The key is kept on the board's server and never shown again. You can delete it any time at platform.claude.com.</p>
+      <h4 class="sub">Your own voice from ElevenLabs</h4>
+      <p class="lead">For a particular accent, like a soft Yorkshire one, pick a voice in ElevenLabs and connect it here. ${s.elevenVoice ? `Connected: <b>${esc(s.elevenVoice.name)}</b>.` : ""}</p>
+      ${s.elevenVoice ? "" : `<div class="howto"><ol>
+        <li>Sign up free at elevenlabs.io.</li>
+        <li>Open the Voice Library, search "Yorkshire", and play a few male voices. Or use Voice Design and describe one, for example "a warm, friendly man in his 40s from Leeds with a soft, subtle Yorkshire accent".</li>
+        <li>Add the one you like to My Voices, then copy its voice ID from the voice's menu.</li>
+        <li>Under your profile, create an API key, ideally allowed to use Text to Speech and Voices (read) only, and copy it.</li></ol></div>`}
+      <div class="form-card" id="el-form">
+        <div class="two"><label class="field"><span>${s.elevenVoice ? "New voice ID (optional)" : "Voice ID"}</span><input class="input" data-f="voice" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="e.g. 21m00Tcm4TlvDq8ikWAM"></label>
+        <label class="field"><span>${s.elevenVoice ? "Replace the API key (optional)" : "ElevenLabs API key"}</span><input class="input" data-f="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk_…"></label></div>
+        <p class="err" id="elerr"></p>
+        <div class="sheet-actions" style="justify-content:flex-start;flex-wrap:wrap"><button class="pill-btn yellow" data-x="el-save">${s.elevenVoice ? "Update" : "Connect voice"}</button>
+          ${s.elevenVoice ? `<button class="pill-btn quiet danger-text" data-x="el-off">Remove</button>` : ""}</div>
+      </div>`;
   },
 
   reminders() {
@@ -1919,6 +1940,24 @@ document.addEventListener("click", async (e) => {
       btn.disabled = false; btn.textContent = "Play a sample";
       break;
     }
+    case "el-save": {
+      const f = $("#el-form");
+      const elevenVoice = $('[data-f="voice"]', f).value.trim(), elevenKey = $('[data-f="key"]', f).value.trim();
+      if (!elevenVoice && !elevenKey) { $("#elerr").textContent = "Paste the voice ID and API key first."; return; }
+      btn.disabled = true; btn.textContent = "Checking…";
+      try {
+        const r = await api("/api/do", { action: "claude.save", pin: parent.pin, elevenVoice, elevenKey });
+        applyState(r.state); SP = r.state.settings; renderSettings();
+        toast("Voice connected");
+      } catch (e2) { btn.disabled = false; btn.textContent = "Connect voice"; $("#elerr").textContent = e2.message; }
+      break;
+    }
+    case "el-off":
+      confirmSheet("Remove the ElevenLabs voice?", "Claude goes back to one of the built-in voices, and the board forgets the ElevenLabs key.", "Remove", async () => {
+        const r = await act("claude.save", { elevenRemove: true });
+        if (r) { SP = r.state.settings; renderSettings(); toast("Voice removed"); }
+      });
+      break;
     case "cl-off":
       confirmSheet("Disconnect Claude?", "The Ask Claude button disappears and the board forgets the API key.", "Disconnect", async () => {
         const r = await act("claude.save", { remove: true });

@@ -4,7 +4,7 @@ import { checkPin, setPin, validPin } from "./auth.js";
 import { discover, addEvent } from "./caldav.js";
 import { claudeSettings } from "./claude.js";
 
-export const BUILD = "2026-11-26.3";
+export const BUILD = "2026-11-26.4";
 
 const COLOURS = ["#F0648A", "#2E9BE6", "#F2B320", "#2DB56B", "#8C62E8", "#F5823A"];
 const str = (v, max = 120) => (typeof v === "string" ? v.trim().slice(0, max) : "");

@@ -282,23 +282,48 @@ export async function handleAsk(request, env) {
   }
 }
 
-// POST /api/speak: Claude's reply as natural-sounding speech (MP3)
+// GET /api/speak?t=…&v=…: the reply as speech, streamed so the iPad can start playing straight away.
+// "eleven" is the family's own ElevenLabs voice (e.g. a Yorkshire one); the rest are Aura-2 voices on
+// Workers AI. If ElevenLabs fails (out of credit, say) it falls back to an Aura voice.
+const ELEVEN = "https://api.elevenlabs.io/v1/text-to-speech/";
+
+async function elevenStream(env, voiceId, text) {
+  const key = await getMeta(env.DB, "eleven_key");
+  if (!key || !voiceId) throw new Error("ElevenLabs isn't connected.");
+  const res = await fetch(`${env.ELEVEN_URL || ELEVEN}${encodeURIComponent(voiceId)}/stream?output_format=mp3_44100_64`, {
+    method: "POST",
+    headers: { "xi-api-key": key, "content-type": "application/json", accept: "audio/mpeg" },
+    body: JSON.stringify({ text, model_id: "eleven_flash_v2_5", voice_settings: { stability: 0.5, similarity_boost: 0.8 } }),
+  });
+  if (!res.ok || !res.body) throw new Error("ElevenLabs " + res.status);
+  return res.body;
+}
+
+async function auraStream(env, voice, text) {
+  if (!env.AI) throw new Error("Voices aren't set up on this board.");
+  const out = await env.AI.run(AURA, { text, speaker: voice, encoding: "mp3" });
+  if (out && typeof out === "object" && !(out instanceof ReadableStream) && out.audio) {
+    return Uint8Array.from(atob(out.audio), (c) => c.charCodeAt(0));
+  }
+  return out;
+}
+
 export async function handleSpeak(request, env) {
-  if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
-  let b;
-  try { b = await request.json(); } catch { return json({ error: "Bad request" }, 400); }
-  const text = str(b.text, 800);
-  const settings = await getSettings(env.DB);
-  const voice = VOICES.includes(b.voice) ? b.voice : VOICES.includes(settings.claudeVoice) ? settings.claudeVoice : "pandora";
+  const url = new URL(request.url);
+  let text = url.searchParams.get("t") || "", want = url.searchParams.get("v") || "";
+  if (request.method === "POST") {
+    try { const b = await request.json(); text = b.text || text; want = b.voice || want; } catch {}
+  }
+  text = str(text, 800);
   if (!text) return json({ error: "Nothing to say." }, 400);
-  if (!env.AI) return json({ error: "Voices aren't set up on this board." }, 501);
+  const settings = await getSettings(env.DB);
+  const voice = want === "eleven" || VOICES.includes(want) ? want : settings.claudeVoice || "pandora";
+  const headers = { "content-type": "audio/mpeg", "cache-control": "no-store" };
+  if (voice === "eleven") {
+    try { return new Response(await elevenStream(env, settings.elevenVoice?.id, text), { headers }); } catch {}
+  }
   try {
-    const out = await env.AI.run(AURA, { text, speaker: voice, encoding: "mp3" });
-    let body = out;
-    if (out && typeof out === "object" && !(out instanceof ReadableStream) && out.audio) {
-      body = Uint8Array.from(atob(out.audio), (c) => c.charCodeAt(0));
-    }
-    return new Response(body, { headers: { "content-type": "audio/mpeg", "cache-control": "no-store" } });
+    return new Response(await auraStream(env, VOICES.includes(voice) ? voice : "pandora", text), { headers });
   } catch (e) {
     return json({ error: "Voice unavailable: " + String(e?.message || e).slice(0, 100) }, 502);
   }
@@ -319,7 +344,26 @@ export async function claudeSettings(env, settings, b) {
   }
   if ("model" in b && MODELS[b.model]) next.claudeModel = b.model;
   if ("search" in b) next.claudeSearch = !!b.search;
-  if ("voice" in b && (b.voice === "device" || VOICES.includes(b.voice))) next.claudeVoice = b.voice;
+  if (typeof b.elevenKey === "string" || typeof b.elevenVoice === "string") {
+    // Connect (or change) an ElevenLabs voice: check the key can see that voice before keeping it
+    const key = (b.elevenKey || "").trim() || (await getMeta(db, "eleven_key"));
+    const vid = (b.elevenVoice || "").trim().replace(/^.*\/voice-library\/?|\?.*$/g, "") || next.elevenVoice?.id;
+    if (!key) return { error: "Paste the ElevenLabs API key." };
+    if (!/^[A-Za-z0-9]{10,40}$/.test(vid || "")) return { error: "Paste the voice ID: about 20 letters and numbers, from the voice's menu in ElevenLabs." };
+    const res = await fetch(`${env.ELEVEN_API || "https://api.elevenlabs.io/v1/"}voices/${vid}`, { headers: { "xi-api-key": key } });
+    if (res.status === 401) return { error: "ElevenLabs didn't accept that API key." };
+    if (!res.ok) return { error: "ElevenLabs couldn't find that voice. Add it to My Voices first, then copy its ID." };
+    const v = await res.json().catch(() => ({}));
+    await setMeta(db, "eleven_key", key);
+    next.elevenVoice = { id: vid, name: str(v.name || "Your voice", 60) };
+    next.claudeVoice = "eleven";
+  }
+  if ("voice" in b && (b.voice === "device" || VOICES.includes(b.voice) || (b.voice === "eleven" && next.elevenVoice))) next.claudeVoice = b.voice;
+  if (b.elevenRemove) {
+    await db.prepare("DELETE FROM meta WHERE key = 'eleven_key'").run();
+    delete next.elevenVoice;
+    if (next.claudeVoice === "eleven") next.claudeVoice = "pandora";
+  }
   if (b.remove) { await db.prepare("DELETE FROM meta WHERE key = 'claude_key'").run(); next.claudeOn = false; }
   await setMeta(db, "settings", JSON.stringify(next));
   return {};
