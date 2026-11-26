@@ -8,6 +8,8 @@
     "binding": "ASSETS",
     "run_worker_first": ["/api/*"]
   },
+  // Speech-to-text for "Ask Claude" (Whisper on Workers AI)
+  "ai": { "binding": "AI" },
   // No database_id: wrangler creates "familyboard-db" on the first deploy and reuses it after.
   "d1_databases": [
     { "binding": "DB", "database_name": "familyboard-db" }

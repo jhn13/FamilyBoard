@@ -23,6 +23,8 @@ const I = {
   tick: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
   clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l2.5 2"/></svg>',
   plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+  mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>',
+  spark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3c.6 4.2 2.8 6.4 7 7-4.2.6-6.4 2.8-7 7-.6-4.2-2.8-6.4-7-7 4.2-.6 6.4-2.8 7-7z"/><path d="M19 15.5c.25 1.6 1 2.35 2.5 2.5-1.5.15-2.25.9-2.5 2.5-.25-1.6-1-2.35-2.5-2.5 1.5-.15 2.25-.9 2.5-2.5z"/></svg>',
   x: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>',
   cal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>',
   star: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.8-5.2-2.8-5.2 2.8 1-5.8-4.3-4.1 5.9-.8z"/></svg>',
@@ -356,6 +358,9 @@ function stripItems(now = new Date()) {
   for (const r of dueReminders()) {
     out.push({ cls: "alert remind-chip", html: `<span class="em">🔔</span>${esc(r.text)} <button class="chip-done" data-act="reminder-done" data-id="${esc(r.id)}">Done</button>` });
   }
+  for (const r of upcomingReminders(now)) {
+    out.push({ cls: "remind-soon", html: `<span class="em">🔔</span><b>${r.when} ${hmText(r.time)}</b> ${esc(r.text)}` });
+  }
   const b = nextBins(now);
   if (b) out.push({ cls: `bin ${b.tone}`, html: `<span class="bin-dots">${b.bins.map((x) => `<i style="--b:${BIN_COLOURS[x] || "#888"}"></i>`).join("")}</span>${esc(b.label)} <b>${esc(b.when)}</b>` });
   const k = nextKit(now);
@@ -417,6 +422,7 @@ function renderTop() {
     <div class="clock" id="clock">${c.hm}<span class="ampm">${c.ampm}</span></div>
     <div class="date"><div class="day" id="date">${dateLong()}</div><div class="title">${esc(S.settings.title)}</div></div>
     <div class="top-right">${wx}
+      ${S.settings.claudeOn ? `<button class="ask-btn" data-act="ask" aria-label="Ask Claude">${I.spark}<span>Ask Claude</span></button>` : ""}
       <button class="icon-btn" data-act="timer" aria-label="Set a timer">${I.timer}</button>
       <button class="icon-btn ${parentOn() ? "on" : ""}" data-act="parent" aria-label="${parentOn() ? "Parent mode is on. Tap to lock" : "Parent mode"}">${parentOn() ? I.unlock : I.lock}</button>
       <button class="icon-btn" data-act="settings" aria-label="Settings">${I.gear}</button>
@@ -871,12 +877,28 @@ function dueReminders(now = new Date()) {
   if (!list.length) return [];
   const day = isoDay(now), wd = String(mondayIndex(now));
   const done = new Set((S.remindersDone || []).filter((d) => d.day === day).map((d) => d.rid));
-  return list.filter((r) => r.days.includes(wd) && !done.has(r.id) && !remindLocal.has(r.id + day)).map((r) => {
+  return list.filter((r) => remindsOn(r, day, wd) && !done.has(r.id) && !remindLocal.has(r.id + day)).map((r) => {
     const [h, m] = r.time.split(":").map(Number);
     const at = new Date(now); at.setHours(h, m, 0, 0);
     const since = now - at;
     return { ...r, day, at, since, ring: since >= 0 && since < RING_FOR && !(snoozed[r.id] > +now) };
   }).filter((r) => r.since >= 0);
+}
+
+const remindsOn = (r, iso, wd) => (r.date ? r.date === iso : (r.days || "").includes(wd));
+const hmText = (hm) => { const [h, m] = hm.split(":").map(Number); return `${h % 12 || 12}${m ? ":" + pad2(m) : ""}${h >= 12 ? "pm" : "am"}`; };
+
+// Reminders still to come today, and (from 5pm) tomorrow's, so they can be got ready for
+function upcomingReminders(now = new Date()) {
+  const list = S?.settings?.reminders || [];
+  const today = isoDay(now), wd = String(mondayIndex(now));
+  const tm = new Date(now); tm.setDate(tm.getDate() + 1);
+  const tIso = isoDay(tm), twd = String(mondayIndex(tm));
+  const hm = `${pad2(now.getHours())}:${pad2(now.getMinutes())}`;
+  const done = new Set((S?.remindersDone || []).filter((d) => d.day === today).map((d) => d.rid));
+  const out = list.filter((r) => remindsOn(r, today, wd) && r.time > hm && !done.has(r.id)).map((r) => ({ ...r, when: "Today" }));
+  if (now.getHours() >= 17) out.push(...list.filter((r) => remindsOn(r, tIso, twd)).map((r) => ({ ...r, when: "Tomorrow" })));
+  return out.sort((a, b) => (a.when === b.when ? a.time.localeCompare(b.time) : a.when === "Today" ? -1 : 1));
 }
 
 async function reminderDone(list) {
@@ -1047,6 +1069,165 @@ function askPin(title, lead) {
   });
 }
 
+/* ---------------- Ask Claude ---------------- */
+const ask = { el: null, close: null, history: [], state: "", rec: null, idleTimer: null, voice: null };
+
+function openAsk() {
+  if (ask.el) { listen(); return; }
+  if (idleOn) stopIdle();
+  primeSpeech();
+  const { el, close } = openSheet(`
+    <button class="ask-x" data-x="close" aria-label="Close">${I.x}</button>
+    <div class="ask-log" id="ask-log" aria-live="polite">
+      <p class="ask-hint">Ask anything, or try "Add swimming on Saturday at 10", "Remind me tomorrow at 8 to pay for the school trip" or "What's on this weekend?"</p>
+    </div>
+    <div class="ask-bottom">
+      <button class="ask-mic" data-x="mic" aria-label="Ask Claude">${I.mic}<span class="ask-ring"></span></button>
+      <p class="ask-state" id="ask-state"></p>
+      <form class="ask-type" id="ask-type"><input class="input" id="ask-text" placeholder="Or type a question" autocomplete="off" enterkeyhint="send"><button class="pill-btn quiet" type="submit">Ask</button></form>
+    </div>`, { onClose: () => { stopListening(true); stopSpeaking(); ask.el = null; ask.history = []; clearTimeout(ask.idleTimer); } });
+  el.classList.add("ask-sheet");
+  ask.el = el; ask.close = close;
+  el.addEventListener("click", (e) => {
+    const x = e.target.closest("[data-x]")?.dataset.x;
+    if (x === "close") close();
+    if (x === "mic") { if (ask.state === "listening") stopListening(); else if (ask.state !== "thinking") listen(); }
+  });
+  $("#ask-type", el).addEventListener("submit", (e) => {
+    e.preventDefault();
+    const t = $("#ask-text", el).value.trim();
+    if (!t || ask.state === "thinking") return;
+    $("#ask-text", el).value = "";
+    $("#ask-text", el).blur();
+    send({ text: t });
+  });
+  listen();
+}
+
+function setAsk(state, words) {
+  ask.state = state;
+  if (!ask.el) return;
+  ask.el.dataset.state = state;
+  $("#ask-state", ask.el).textContent = words ?? { listening: "Listening…", thinking: "Thinking…", speaking: "", idle: "Tap the microphone to ask" }[state] ?? "";
+  clearTimeout(ask.idleTimer);
+  if (state === "idle") ask.idleTimer = setTimeout(() => ask.close?.(), 60e3);   // tidy away if nobody carries on
+}
+
+function addBubble(who, html, extra = "") {
+  const log = $("#ask-log", ask.el);
+  $(".ask-hint", log)?.remove();
+  log.insertAdjacentHTML("beforeend", `<div class="bub ${who} ${extra}">${html}</div>`);
+  log.scrollTop = log.scrollHeight;
+}
+
+// ---- Microphone: record until the speaker pauses, then send a 16 kHz WAV
+async function listen() {
+  stopSpeaking();
+  if (!navigator.mediaDevices?.getUserMedia) { setAsk("idle", "The microphone isn't available here, so type your question instead."); return; }
+  setAsk("listening");
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); }
+  catch { setAsk("idle", "The board isn't allowed to use the microphone. Allow it in the iPad's Settings, or type instead."); return; }
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const src = ctx.createMediaStreamSource(stream);
+  const proc = ctx.createScriptProcessor(4096, 1, 1);
+  const rec = ask.rec = { stream, ctx, src, proc, chunks: [], rate: ctx.sampleRate, heard: false };
+  const t0 = performance.now();
+  let noise = 0.006, lastLoud = 0, firstLoud = 0;
+  proc.onaudioprocess = (e) => {
+    if (ask.rec !== rec) return;
+    const d = e.inputBuffer.getChannelData(0);
+    rec.chunks.push(new Float32Array(d));
+    let sum = 0;
+    for (let i = 0; i < d.length; i++) sum += d[i] * d[i];
+    const rms = Math.sqrt(sum / d.length), t = performance.now();
+    const loud = rms > Math.max(0.02, noise * 3.2);
+    if (!loud) noise = noise * 0.95 + rms * 0.05;
+    else { lastLoud = t; firstLoud ||= t; }
+    if (lastLoud - firstLoud > 250) rec.heard = true;
+    ask.el?.style.setProperty("--lvl", Math.min(1, rms * 12).toFixed(2));
+    if ((rec.heard && t - lastLoud > 1300) || (!rec.heard && t - t0 > 7000) || t - t0 > 20000) stopListening();
+  };
+  src.connect(proc);
+  proc.connect(ctx.destination);
+}
+
+function stopListening(cancel = false) {
+  const rec = ask.rec;
+  if (!rec) return;
+  ask.rec = null;
+  try { rec.proc.disconnect(); rec.src.disconnect(); rec.stream.getTracks().forEach((t) => t.stop()); rec.ctx.close(); } catch {}
+  ask.el?.style.setProperty("--lvl", 0);
+  if (cancel) return;
+  if (!rec.heard) { setAsk("idle", "I didn't hear anything. Tap the microphone and try again."); return; }
+  send({ audio: wavBase64(rec.chunks, rec.rate) });
+}
+
+function wavBase64(chunks, rate) {
+  const total = chunks.reduce((n, c) => n + c.length, 0);
+  const ratio = rate / 16000, len = Math.floor(total / ratio);
+  const all = new Float32Array(total);
+  let o = 0;
+  for (const c of chunks) { all.set(c, o); o += c.length; }
+  const buf = new ArrayBuffer(44 + len * 2), v = new DataView(buf);
+  const w = (p, t) => { for (let i = 0; i < t.length; i++) v.setUint8(p + i, t.charCodeAt(i)); };
+  w(0, "RIFF"); v.setUint32(4, 36 + len * 2, true); w(8, "WAVEfmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 16000, true); v.setUint32(28, 32000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, "data"); v.setUint32(40, len * 2, true);
+  for (let i = 0; i < len; i++) {
+    // average the samples that fall in this 16 kHz slot
+    const a = Math.floor(i * ratio), b = Math.min(total, Math.floor((i + 1) * ratio));
+    let sum = 0;
+    for (let j = a; j < b; j++) sum += all[j];
+    const x = Math.max(-1, Math.min(1, sum / Math.max(1, b - a)));
+    v.setInt16(44 + i * 2, x < 0 ? x * 0x8000 : x * 0x7fff, true);
+  }
+  const bytes = new Uint8Array(buf);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+async function send(body) {
+  setAsk("thinking");
+  if (body.text) addBubble("me", esc(body.text));
+  let r;
+  try { r = await api("/api/ask", { ...body, history: ask.history }); }
+  catch (e) { r = { error: e.message }; }
+  if (!ask.el) return;
+  if (body.audio && r.heard) addBubble("me", esc(r.heard));
+  if (r.error) { addBubble("claude", esc(r.error), "err"); setAsk("idle"); return; }
+  const did = (r.did || []).map((d) => `<span class="did">${{ event: "📅", reminder: "🔔", todo: "✅", timer: "⏱️" }[d.kind] || "✓"} ${esc(d.text)}</span>`).join("");
+  addBubble("claude", esc(r.reply).replace(/\n+/g, "<br>") + (did ? `<div class="dids">${did}</div>` : ""));
+  ask.history.push({ role: "user", text: r.heard || body.text }, { role: "assistant", text: r.reply });
+  if (r.state) {
+    applyState(r.state);
+    if (r.did.some((d) => d.kind === "event")) { for (const k in monthCache) delete monthCache[k]; refreshCalendar(true); }
+  }
+  speak(r.reply);
+}
+
+// ---- Speaking the reply with the iPad's own British voice
+function primeSpeech() {
+  try { const u = new SpeechSynthesisUtterance(" "); u.volume = 0; speechSynthesis.speak(u); } catch {}   // iPad needs the first one to come from a tap
+}
+function pickVoice() {
+  const vs = speechSynthesis.getVoices();
+  return vs.find((v) => v.lang === "en-GB" && /premium|enhanced/i.test(v.name)) || vs.find((v) => v.lang === "en-GB" && /daniel|serena|kate|arthur/i.test(v.name)) || vs.find((v) => v.lang === "en-GB") || null;
+}
+function speak(text) {
+  if (!("speechSynthesis" in window) || !text) { setAsk("idle"); return; }
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.voice = ask.voice ||= pickVoice();
+  u.lang = "en-GB";
+  u.rate = 1.02;
+  u.onend = u.onerror = () => { if (ask.state === "speaking") setAsk("idle"); };
+  setAsk("speaking", "");
+  speechSynthesis.speak(u);
+  setTimeout(() => { if (ask.state === "speaking" && !speechSynthesis.speaking) setAsk("idle"); }, 1500);
+}
+function stopSpeaking() { try { speechSynthesis.cancel(); } catch {} }
+
 /* ---------------- Adding calendar events ---------------- */
 const icloudCals = () => (S?.settings?.icloud?.cals || []).filter((c) => c.show);
 const writableCals = () => icloudCals().filter((c) => !c.readOnly);
@@ -1186,6 +1367,7 @@ document.addEventListener("click", async (e) => {
   if (a === "todo-del") { await act("todo.delete", { id: b.dataset.id }); return; }
   if (a === "todo-add") { addTodoSheet(); return; }
   if (a === "event-add") { addEventSheet(b.dataset.day); return; }
+  if (a === "ask") { openAsk(); return; }
   if (a === "reminder-done") { reminderDone(dueReminders().filter((r) => r.id === b.dataset.id)); return; }
   if (a === "approve-all") {
     const ids = S.completions.filter((c) => c.status === "pending").map((c) => c.id);
@@ -1242,7 +1424,7 @@ async function openSettings(which) {
 }
 function closeSettings() { $(".settings")?.remove(); SP = null; refreshCalendar(); }
 
-const TABS = [["family", "Family"], ["chores", "Chores"], ["money", "Pocket money"], ["calendars", "Calendars"], ["photos", "Photos"], ["screen", "Screen"], ["reminders", "Reminders and dates"], ["siri", "Siri"], ["security", "PIN and devices"]];
+const TABS = [["family", "Family"], ["chores", "Chores"], ["money", "Pocket money"], ["calendars", "Calendars"], ["photos", "Photos"], ["screen", "Screen"], ["reminders", "Reminders and dates"], ["claude", "Claude"], ["siri", "Siri"], ["security", "PIN and devices"]];
 
 function renderSettings() {
   const wrap = $(".settings");
@@ -1268,6 +1450,11 @@ function kitRow(k = { who: "", what: "", days: "" }) {
     <button class="small-btn danger" data-x="rem-del" aria-label="Remove">Remove</button></div>`;
 }
 function reminderRow(r = { id: "", text: "", time: "08:00", days: "" }) {
+  if (r.date) return `<div class="row rem-row reminder-row" data-rid="${esc(r.id)}" data-date="${esc(r.date)}">
+    <input class="input" data-f="text" value="${esc(r.text)}" maxlength="80" aria-label="Reminder">
+    <input class="input" data-f="time" type="time" value="${esc(r.time)}" step="300" aria-label="Time">
+    <span class="meta">Once, on ${new Date(r.date + "T12:00").toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" })}</span>
+    <button class="small-btn danger" data-x="rem-del" aria-label="Remove">Remove</button></div>`;
   return `<div class="row rem-row reminder-row" data-rid="${esc(r.id)}">
     <input class="input" data-f="text" value="${esc(r.text)}" maxlength="80" placeholder="Pick school meal choices" aria-label="Reminder">
     <input class="input" data-f="time" type="time" value="${esc(r.time)}" step="300" aria-label="Time">
@@ -1285,6 +1472,29 @@ function dateRow(d = { name: "", date: "", kind: "birthday" }) {
 }
 
 const PANES = {
+  claude() {
+    const s = SP || S.settings;
+    const models = [["claude-haiku-5-5", "Quick (Claude Haiku 5.5)"], ["claude-sonnet-5-5", "Cleverer (Claude Sonnet 5.5)"]];
+    return `<h3>Claude</h3>
+      <p class="lead">Adds an Ask Claude button to the top of the board. Tap it and speak: ask a question, or ask it to add an event, a reminder, a to-do or a timer.</p>
+      ${s.claudeOn
+        ? `<p class="lead"><b>Connected.</b> The Ask Claude button is on the board.</p>`
+        : `<div class="howto"><b>Connecting (once)</b><ol>
+            <li>A Claude subscription can't be used by other apps, so the board needs its own API key. Go to platform.claude.com and sign in with your Claude email. API use is paid separately, by prepaid credit; a few pounds lasts a long time.</li>
+            <li>Under Billing, add some credit. Under API keys, create a key called "Family board" and copy it.</li>
+            <li>Paste it below and tap Connect.</li></ol></div>`}
+      <div class="form-card" id="cl-form">
+        <label class="field"><span>${s.claudeOn ? "Replace the API key" : "API key"}</span><input class="input" data-f="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-ant-…"></label>
+        <div class="field"><span>Model</span><div class="chips" data-group="clmodel" data-single>${models.map(([v, l]) => `<button class="chip" data-v="${v}" aria-pressed="${(s.claudeModel || "claude-haiku-5-5") === v}">${l}</button>`).join("")}</div></div>
+        <label class="toggle"><input type="checkbox" data-f="search" ${s.claudeSearch !== false ? "checked" : ""}> Let Claude search the web for things like news, sport and opening times</label>
+        <p class="meta">Each question costs a fraction of a penny. A web search adds about 1p.</p>
+        <p class="err" id="clerr"></p>
+        <div class="sheet-actions" style="justify-content:flex-start;flex-wrap:wrap"><button class="pill-btn yellow" data-x="cl-save">${s.claudeOn ? "Save" : "Connect"}</button>
+          ${s.claudeOn ? `<button class="pill-btn quiet danger-text" data-x="cl-off">Disconnect</button>` : ""}</div>
+      </div>
+      <p class="meta">The key is kept on the board's server and never shown again. You can delete it any time at platform.claude.com.</p>`;
+  },
+
   reminders() {
     const s = SP || S.settings;
     const b = EX?.bins;
@@ -1620,6 +1830,25 @@ document.addEventListener("click", async (e) => {
       });
       break;
     case "reminder-add": $("#reminder-rows").insertAdjacentHTML("beforeend", reminderRow()); $("#reminder-rows .rem-row:last-child [data-f=text]").focus(); break;
+    case "cl-save": {
+      const f = $("#cl-form");
+      const key = $('[data-f="key"]', f).value.trim();
+      const s0 = SP || S.settings;
+      if (!key && !s0.claudeOn) { $("#clerr").textContent = "Paste the API key first."; return; }
+      btn.disabled = true; btn.textContent = key ? "Checking the key…" : "Saving…";
+      try {
+        const r = await api("/api/do", { action: "claude.save", pin: parent.pin, key, model: $('[data-group="clmodel"] .chip[aria-pressed="true"]')?.dataset.v, search: $('[data-f="search"]', f).checked });
+        applyState(r.state); SP = r.state.settings; renderSettings(); render();
+        toast(key ? "Claude connected" : "Saved");
+      } catch (e2) { btn.disabled = false; btn.textContent = s0.claudeOn ? "Save" : "Connect"; $("#clerr").textContent = e2.message; }
+      break;
+    }
+    case "cl-off":
+      confirmSheet("Disconnect Claude?", "The Ask Claude button disappears and the board forgets the API key.", "Disconnect", async () => {
+        const r = await act("claude.save", { remove: true });
+        if (r) { SP = r.state.settings; renderSettings(); render(); toast("Claude disconnected"); }
+      });
+      break;
     case "kit-add": $("#kit-rows").insertAdjacentHTML("beforeend", kitRow()); $("#kit-rows .rem-row:last-child [data-f=who]").focus(); break;
     case "date-add": $("#date-rows").insertAdjacentHTML("beforeend", dateRow()); $("#date-rows .rem-row:last-child [data-f=name]").focus(); break;
     case "rem-del": btn.closest(".rem-row").remove(); break;
@@ -1632,9 +1861,9 @@ document.addEventListener("click", async (e) => {
         return { name: $('[data-f="name"]', r).value.trim(), date: day >= 1 && day <= max ? `${month}-${pad2(day)}` : "", kind: $('[data-f="kind"]', r).value };
       }).filter((d) => d.name || d.date);
       const reminders = $$(".reminder-row").map((r) => ({ id: r.dataset.rid || undefined, text: $('[data-f="text"]', r).value.trim(), time: $('[data-f="time"]', r).value,
-        days: $$('.chip[aria-pressed="true"]', r).map((c) => c.dataset.v).join("") })).filter((r) => r.text);
+        ...(r.dataset.date ? { date: r.dataset.date } : { days: $$('.chip[aria-pressed="true"]', r).map((c) => c.dataset.v).join("") }) })).filter((r) => r.text);
       const err = $("#rem-err");
-      if (reminders.some((r) => !r.time || !r.days)) { err.textContent = "Each reminder needs a time and at least one day."; return; }
+      if (reminders.some((r) => !r.time || !(r.days || r.date))) { err.textContent = "Each reminder needs a time and at least one day."; return; }
       if (kit.some((k) => !k.what || !k.days)) { err.textContent = "Each reminder needs what to take and at least one day."; return; }
       if (dates.some((d) => !d.name || !d.date)) { err.textContent = "Each date needs a name and a real day of the month."; return; }
       const pc0 = (SP || S.settings).binsPostcode || "";
@@ -1875,6 +2104,7 @@ function nightExtras(now = new Date()) {
   if (b && b.tone === "alert") lines.push(`<div class="ne-ready"><span class="bin-dots">${b.bins.map((x) => `<i style="--b:${BIN_COLOURS[x] || "#888"}"></i>`).join("")}</span>${esc(b.label)} ${b.gap === 0 ? "today" : "out tonight"}</div>`);
   const k = nextKit(now);
   const morning = isoDay(new Date(now.getTime() + (now.getHours() < 12 ? 0 : 864e5)));
+  for (const r of upcomingReminders(now)) lines.push(`<div class="ne-ready">${r.when} ${hmText(r.time)}: ${esc(r.text)}</div>`);
   if (k && k.iso === morning) lines.push(`<div class="ne-ready">${now.getHours() < 12 ? "Today" : "Tomorrow"}: ${k.items.map((i) => `${esc(i.who)} ${esc(i.what)}`).join(", ")}</div>`);
   const m = moonPhase(now), sr = nextSunrise(now);
   lines.push(`<div class="ne-sky"><span class="moon">${m.icon}</span>${m.name}${sr ? ` <span class="dot"></span> Sunrise ${timeText(sr).t}${timeText(sr).ap}` : ""}</div>`);

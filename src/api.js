@@ -2,8 +2,9 @@
 import { json, id, nowIso, getSettings, getMeta, setMeta, localDay, addDays, DEFAULT_SETTINGS } from "./db.js";
 import { checkPin, setPin, validPin } from "./auth.js";
 import { discover, addEvent } from "./caldav.js";
+import { claudeSettings } from "./claude.js";
 
-export const BUILD = "2026-11-26.1";
+export const BUILD = "2026-11-26.2";
 
 const COLOURS = ["#F0648A", "#2E9BE6", "#F2B320", "#2DB56B", "#8C62E8", "#F5823A"];
 const str = (v, max = 120) => (typeof v === "string" ? v.trim().slice(0, max) : "");
@@ -11,6 +12,39 @@ const pence = (v) => {
   const n = Math.round(Number(v));
   return Number.isFinite(n) && n >= 0 && n <= 100000 ? n : null;
 };
+
+// Checks a new event's details; returns { ev } or { error } in words fit to show or say.
+export function eventFrom(b) {
+  const isDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v || "") && !isNaN(Date.parse(v + "T00:00:00Z"));
+  const isTime = (v) => /^([01]\d|2[0-3]):[0-5]\d$/.test(v || "");
+  const title = str(b.title, 200);
+  if (!title) return { error: "Say what's happening." };
+  if (!isDate(b.date)) return { error: "Pick a date." };
+  const endDate = isDate(b.endDate) && b.endDate >= b.date ? b.endDate : null;
+  const ev = { title, location: str(b.location, 200), notes: str(b.notes, 1000), date: b.date, endDate, allDay: !!b.allDay };
+  if (!ev.allDay) {
+    if (!isTime(b.start) || !isTime(b.end)) return { error: "Pick a start and end time." };
+    if (!endDate && b.end <= b.start) return { error: "The end time needs to be after the start." };
+    ev.start = b.start;
+    ev.end = b.end;
+  }
+  return { ev };
+}
+
+// Cleans a list of reminders: weekly ones need days, one-offs need a date (and are dropped a couple of days after).
+export function cleanReminders(list, todayIso) {
+  const cutoff = todayIso ? addDays(todayIso, -2) : "";
+  return list.slice(0, 40).map((r) => {
+    const out = {
+      id: /^[\w-]{1,40}$/.test(r.id || "") ? r.id : id(),
+      text: str(r.text, 80),
+      time: /^([01]\d|2[0-3]):[0-5]\d$/.test(r.time || "") ? r.time : "",
+    };
+    if (/^\d{4}-\d{2}-\d{2}$/.test(r.date || "")) out.date = r.date;
+    else out.days = [...new Set(String(r.days || "").replace(/[^0-6]/g, ""))].sort().join("");
+    return out;
+  }).filter((r) => r.text && r.time && (r.date ? r.date >= cutoff : r.days));
+}
 
 export async function startTimer(db, secs, label) {
   await db.prepare("INSERT INTO timers (id, label, ends_at, duration, created, dismissed) VALUES (?, ?, ?, ?, ?, 0)")
@@ -161,19 +195,9 @@ export async function handleDo(request, env) {
       const cal = (settings.icloud?.cals || []).find((c) => c.id === str(b.calendar, 40));
       if (!cal) return json({ error: "Pick a calendar." }, 400);
       if (cal.readOnly) return json({ error: `"${cal.name}" is view-only for the board.` }, 400);
-      const title = str(b.title, 200);
-      const isDate = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v || "") && !isNaN(Date.parse(v + "T00:00:00Z"));
-      const isTime = (v) => /^([01]\d|2[0-3]):[0-5]\d$/.test(v || "");
-      if (!title) return json({ error: "Say what's happening." }, 400);
-      if (!isDate(b.date)) return json({ error: "Pick a date." }, 400);
-      const endDate = isDate(b.endDate) && b.endDate >= b.date ? b.endDate : null;
-      const ev = { title, location: str(b.location, 200), notes: str(b.notes, 1000), date: b.date, endDate, allDay: !!b.allDay };
-      if (!ev.allDay) {
-        if (!isTime(b.start) || !isTime(b.end)) return json({ error: "Pick a start and end time." }, 400);
-        if (!endDate && b.end <= b.start) return json({ error: "The end time needs to be after the start." }, 400);
-        ev.start = b.start;
-        ev.end = b.end;
-      }
+      const v = eventFrom(b);
+      if (v.error) return json({ error: v.error }, 400);
+      const ev = v.ev;
       try { await addEvent(env, settings, cal, ev); }
       catch (e) { return json({ error: e.message }, 502); }
       break;
@@ -224,6 +248,13 @@ export async function handleDo(request, env) {
       delete next.icloud;
       await db.prepare("DELETE FROM meta WHERE key = 'icloud_pw'").run();
       await setMeta(db, "settings", JSON.stringify(next));
+      break;
+    }
+
+    // ---- Claude (parents)
+    case "claude.save": {
+      const r = await claudeSettings(env, settings, b);
+      if (r.error) return json({ error: r.error }, 400);
       break;
     }
 
@@ -350,14 +381,7 @@ export async function handleDo(request, env) {
           days: [...new Set(String(k.days || "").replace(/[^0-6]/g, ""))].sort().join(""),
         })).filter((k) => k.what && k.days);
       }
-      if (Array.isArray(s.reminders)) {
-        next.reminders = s.reminders.slice(0, 40).map((r) => ({
-          id: /^[\w-]{1,40}$/.test(r.id || "") ? r.id : id(),
-          text: str(r.text, 80),
-          time: /^([01]\d|2[0-3]):[0-5]\d$/.test(r.time || "") ? r.time : "",
-          days: [...new Set(String(r.days || "").replace(/[^0-6]/g, ""))].sort().join(""),
-        })).filter((r) => r.text && r.time && r.days);
-      }
+      if (Array.isArray(s.reminders)) next.reminders = cleanReminders(s.reminders, today.iso);
       if (Array.isArray(s.dates)) {
         next.dates = s.dates.slice(0, 30).map((d) => ({
           name: str(d.name, 40),

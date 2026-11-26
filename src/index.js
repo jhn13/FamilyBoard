@@ -5,6 +5,7 @@ import { handleCalendar } from "./calendar.js";
 import { handlePhotos } from "./photos.js";
 import { handleVoice } from "./voice.js";
 import { handleExtras } from "./extras.js";
+import { handleAsk } from "./claude.js";
 
 export default {
   async fetch(request, env, ctx) {
@@ -30,6 +31,7 @@ export default {
       if (path === "/api/calendar") return await handleCalendar(request, env, ctx);
       if (path === "/api/photos") return await handlePhotos(request, env, ctx);
       if (path === "/api/extras") return await handleExtras(request, env);
+      if (path === "/api/ask") return await handleAsk(request, env);
       return json({ error: "Not found" }, 404);
     } catch (e) {
       console.error(e);

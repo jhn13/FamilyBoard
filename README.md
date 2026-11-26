@@ -41,3 +41,9 @@ Settings → Bins and dates. Bin days come from the Leeds Bins app's public look
 ## Regular reminders
 
 Settings → Reminders and dates. Each reminder has a time and days of the week. At the time the board wakes, shows the reminder full screen and chimes (continuously for a minute, then once a minute for half an hour). Snooze is per device; Done is shared, so it's ticked off everywhere. The full-screen alarm stops after two hours, and the reminder then stays as a chip in the strip until someone taps Done or the day ends.
+
+## Ask Claude
+
+Settings → Claude takes a Claude API key (platform.claude.com; a Claude subscription can't be used by other apps). The board records the question in the browser (16 kHz WAV, stops when you pause), Whisper on Cloudflare Workers AI (`env.AI`) turns it into text, and `src/claude.js` asks Claude with the board's tools: get_events, add_event, add_reminder (weekly or one-off), add_todo, start_timer, plus optional web search. Replies are short and read aloud with the iPad's own voice. The key is kept in D1 and never sent to devices.
+
+For local testing the AI binding needs a Cloudflare login, so run `wrangler dev -c wrangler.dev.jsonc` (a copy without the AI binding) with `STT_MOCK` and `ANTHROPIC_URL` in `.dev.vars`.
