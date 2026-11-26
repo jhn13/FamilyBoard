@@ -1070,11 +1070,23 @@ function askPin(title, lead) {
 }
 
 /* ---------------- Ask Claude ---------------- */
-const ask = { el: null, close: null, history: [], state: "", rec: null, idleTimer: null, voice: null };
+const ask = { el: null, close: null, history: [], state: "", rec: null, idleTimer: null, voice: null, src: null };
+
+// One audio context for the microphone and Claude's voice. The iPad only lets it run if it's
+// started during a tap, so every button that leads to listening or speaking calls this first.
+let voiceCtx = null;
+function wakeVoiceAudio() {
+  try {
+    if (!voiceCtx || voiceCtx.state === "closed") voiceCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (voiceCtx.state !== "running") voiceCtx.resume();
+  } catch {}
+  return voiceCtx;
+}
 
 function openAsk() {
   if (ask.el) { listen(); return; }
   if (idleOn) stopIdle();
+  wakeVoiceAudio();
   primeSpeech();
   const { el, close } = openSheet(`
     <button class="ask-x" data-x="close" aria-label="Close">${I.x}</button>
@@ -1091,7 +1103,7 @@ function openAsk() {
   el.addEventListener("click", (e) => {
     const x = e.target.closest("[data-x]")?.dataset.x;
     if (x === "close") close();
-    if (x === "mic") { if (ask.state === "listening") stopListening(); else if (ask.state !== "thinking") listen(); }
+    if (x === "mic") { wakeVoiceAudio(); if (ask.state === "listening") stopListening(); else if (ask.state !== "thinking") listen(); }
   });
   $("#ask-type", el).addEventListener("submit", (e) => {
     e.preventDefault();
@@ -1124,39 +1136,54 @@ function addBubble(who, html, extra = "") {
 async function listen() {
   stopSpeaking();
   if (!navigator.mediaDevices?.getUserMedia) { setAsk("idle", "The microphone isn't available here, so type your question instead."); return; }
+  const ctx = wakeVoiceAudio();
   setAsk("listening");
   let stream;
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); }
-  catch { setAsk("idle", "The board isn't allowed to use the microphone. Allow it in the iPad's Settings, or type instead."); return; }
-  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  catch (e) {
+    setAsk("idle", e?.name === "NotAllowedError"
+      ? "The board isn't allowed to use the microphone. On the iPad open Settings, find Safari (or the board's app), and allow the microphone. Or type instead."
+      : "The microphone couldn't start. Type your question instead.");
+    return;
+  }
+  if (!ask.el) { stream.getTracks().forEach((t) => t.stop()); return; }
+  try { if (ctx.state !== "running") await ctx.resume(); } catch {}
   const src = ctx.createMediaStreamSource(stream);
   const proc = ctx.createScriptProcessor(4096, 1, 1);
-  const rec = ask.rec = { stream, ctx, src, proc, chunks: [], rate: ctx.sampleRate, heard: false };
-  const t0 = performance.now();
+  const rec = ask.rec = { stream, src, proc, chunks: [], rate: ctx.sampleRate, heard: false, frames: 0 };
+  const t0 = Date.now();
   let noise = 0.006, lastLoud = 0, firstLoud = 0;
   proc.onaudioprocess = (e) => {
     if (ask.rec !== rec) return;
+    rec.frames++;
     const d = e.inputBuffer.getChannelData(0);
     rec.chunks.push(new Float32Array(d));
     let sum = 0;
     for (let i = 0; i < d.length; i++) sum += d[i] * d[i];
-    const rms = Math.sqrt(sum / d.length), t = performance.now();
-    const loud = rms > Math.max(0.02, noise * 3.2);
+    const rms = Math.sqrt(sum / d.length), t = Date.now();
+    const loud = rms > Math.max(0.012, noise * 3);
     if (!loud) noise = noise * 0.95 + rms * 0.05;
     else { lastLoud = t; firstLoud ||= t; }
-    if (lastLoud - firstLoud > 250) rec.heard = true;
-    ask.el?.style.setProperty("--lvl", Math.min(1, rms * 12).toFixed(2));
-    if ((rec.heard && t - lastLoud > 1300) || (!rec.heard && t - t0 > 7000) || t - t0 > 20000) stopListening();
+    if (lastLoud - firstLoud > 200) rec.heard = true;
+    ask.el?.style.setProperty("--lvl", Math.min(1, rms * 14).toFixed(2));
   };
   src.connect(proc);
   proc.connect(ctx.destination);
+  // Checked on a timer as well, so it can't get stuck "Listening…" if the iPad holds the audio back
+  rec.watch = setInterval(() => {
+    if (ask.rec !== rec) return clearInterval(rec.watch);
+    const t = Date.now();
+    if (!rec.frames && t - t0 > 2500) { stopListening(true); setAsk("idle", "The microphone didn't start. Tap the microphone to try again, or type instead."); return; }
+    if ((rec.heard && t - lastLoud > 1300) || (!rec.heard && t - t0 > 7000) || t - t0 > 20000) stopListening();
+  }, 150);
 }
 
 function stopListening(cancel = false) {
   const rec = ask.rec;
   if (!rec) return;
   ask.rec = null;
-  try { rec.proc.disconnect(); rec.src.disconnect(); rec.stream.getTracks().forEach((t) => t.stop()); rec.ctx.close(); } catch {}
+  clearInterval(rec.watch);
+  try { rec.proc.disconnect(); rec.src.disconnect(); rec.stream.getTracks().forEach((t) => t.stop()); } catch {}
   ask.el?.style.setProperty("--lvl", 0);
   if (cancel) return;
   if (!rec.heard) { setAsk("idle", "I didn't hear anything. Tap the microphone and try again."); return; }
@@ -1214,8 +1241,36 @@ function pickVoice() {
   const vs = speechSynthesis.getVoices();
   return vs.find((v) => v.lang === "en-GB" && /premium|enhanced/i.test(v.name)) || vs.find((v) => v.lang === "en-GB" && /daniel|serena|kate|arthur/i.test(v.name)) || vs.find((v) => v.lang === "en-GB") || null;
 }
-function speak(text) {
-  if (!("speechSynthesis" in window) || !text) { setAsk("idle"); return; }
+async function speak(text) {
+  if (!text) { setAsk("idle"); return; }
+  const voice = S?.settings?.claudeVoice || "pandora";
+  if (voice !== "device") {
+    setAsk("speaking", "");
+    try { await playVoice(text, voice); if (ask.state === "speaking") setAsk("idle"); return; }
+    catch { if (ask.state !== "speaking") return; }   // fall back to the iPad's own voice
+  }
+  speakDevice(text);
+}
+
+// Fetches the reply as an MP3 in the chosen natural voice and plays it
+async function playVoice(text, voice) {
+  const ctx = wakeVoiceAudio();
+  const res = await fetch("/api/speak", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text, voice }) });
+  if (!res.ok) throw new Error("voice");
+  const buf = await ctx.decodeAudioData(await res.arrayBuffer());
+  if (ctx.state !== "running") await ctx.resume();
+  return new Promise((resolve) => {
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(ctx.destination);
+    src.onended = () => { if (ask.src === src) ask.src = null; resolve(); };
+    ask.src = src;
+    src.start();
+  });
+}
+
+function speakDevice(text) {
+  if (!("speechSynthesis" in window)) { setAsk("idle"); return; }
   speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text);
   u.voice = ask.voice ||= pickVoice();
@@ -1226,7 +1281,11 @@ function speak(text) {
   speechSynthesis.speak(u);
   setTimeout(() => { if (ask.state === "speaking" && !speechSynthesis.speaking) setAsk("idle"); }, 1500);
 }
-function stopSpeaking() { try { speechSynthesis.cancel(); } catch {} }
+function stopSpeaking() {
+  try { speechSynthesis.cancel(); } catch {}
+  try { ask.src?.stop(); } catch {}
+  ask.src = null;
+}
 
 /* ---------------- Adding calendar events ---------------- */
 const icloudCals = () => (S?.settings?.icloud?.cals || []).filter((c) => c.show);
@@ -1471,6 +1530,8 @@ function dateRow(d = { name: "", date: "", kind: "birthday" }) {
     <button class="small-btn danger" data-x="rem-del" aria-label="Remove">Remove</button></div>`;
 }
 
+const CLAUDE_VOICES = [["pandora", "Pandora"], ["draco", "Draco"], ["athena", "Athena"], ["thalia", "Thalia"], ["helena", "Helena"], ["luna", "Luna"],
+  ["orion", "Orion"], ["odysseus", "Odysseus"], ["theia", "Theia"], ["hyperion", "Hyperion"], ["device", "iPad voice"]];
 const PANES = {
   claude() {
     const s = SP || S.settings;
@@ -1486,6 +1547,8 @@ const PANES = {
       <div class="form-card" id="cl-form">
         <label class="field"><span>${s.claudeOn ? "Replace the API key" : "API key"}</span><input class="input" data-f="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-ant-…"></label>
         <div class="field"><span>Model</span><div class="chips" data-group="clmodel" data-single>${models.map(([v, l]) => `<button class="chip" data-v="${v}" aria-pressed="${(s.claudeModel || "claude-haiku-5-5") === v}">${l}</button>`).join("")}</div></div>
+        <div class="field"><span>Voice</span><div class="chips voice-chips" data-group="clvoice" data-single>${CLAUDE_VOICES.map(([v, l]) => `<button class="chip" data-v="${v}" aria-pressed="${(s.claudeVoice || "pandora") === v}">${l}</button>`).join("")}</div>
+          <button class="small-btn" data-x="cl-sample" style="margin-top:10px">Play a sample</button></div>
         <label class="toggle"><input type="checkbox" data-f="search" ${s.claudeSearch !== false ? "checked" : ""}> Let Claude search the web for things like news, sport and opening times</label>
         <p class="meta">Each question costs a fraction of a penny. A web search adds about 1p.</p>
         <p class="err" id="clerr"></p>
@@ -1837,10 +1900,23 @@ document.addEventListener("click", async (e) => {
       if (!key && !s0.claudeOn) { $("#clerr").textContent = "Paste the API key first."; return; }
       btn.disabled = true; btn.textContent = key ? "Checking the key…" : "Saving…";
       try {
-        const r = await api("/api/do", { action: "claude.save", pin: parent.pin, key, model: $('[data-group="clmodel"] .chip[aria-pressed="true"]')?.dataset.v, search: $('[data-f="search"]', f).checked });
+        const r = await api("/api/do", { action: "claude.save", pin: parent.pin, key, model: $('[data-group="clmodel"] .chip[aria-pressed="true"]')?.dataset.v,
+          voice: $('[data-group="clvoice"] .chip[aria-pressed="true"]')?.dataset.v, search: $('[data-f="search"]', f).checked });
         applyState(r.state); SP = r.state.settings; renderSettings(); render();
         toast(key ? "Claude connected" : "Saved");
       } catch (e2) { btn.disabled = false; btn.textContent = s0.claudeOn ? "Save" : "Connect"; $("#clerr").textContent = e2.message; }
+      break;
+    }
+    case "cl-sample": {
+      const v = $('[data-group="clvoice"] .chip[aria-pressed="true"]')?.dataset.v || "pandora";
+      const line = "Hiya! Swimming's in the Family calendar for Saturday at ten. Anything else?";
+      wakeVoiceAudio();
+      stopSpeaking();
+      if (v === "device") { primeSpeech(); speakDevice(line); break; }
+      btn.disabled = true; btn.textContent = "Loading…";
+      try { const p = playVoice(line, v); btn.textContent = "Playing…"; await p; }
+      catch { toast("That voice isn't available just now"); }
+      btn.disabled = false; btn.textContent = "Play a sample";
       break;
     }
     case "cl-off":

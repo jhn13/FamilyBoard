@@ -15,6 +15,7 @@ export const DEFAULT_SETTINGS = {
   claudeOn: false,
   claudeModel: "claude-haiku-5-5",
   claudeSearch: true,
+  claudeVoice: "pandora",
   dates: [],
   nightStart: "22:00",
   nightEnd: "06:30",

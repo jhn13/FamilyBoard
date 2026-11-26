@@ -9,6 +9,9 @@ import { loadEvents } from "./calendar.js";
 const API = "https://api.anthropic.com/v1/messages";
 export const MODELS = { "claude-haiku-5-5": "Claude Haiku 5.5", "claude-sonnet-5-5": "Claude Sonnet 5.5" };
 const WHISPER = "@cf/openai/whisper-large-v3-turbo";
+const AURA = "@cf/deepgram/aura-2-en";
+// Natural voices from Deepgram Aura-2 on Workers AI; "device" uses the iPad's own voice
+export const VOICES = ["pandora", "draco", "athena", "thalia", "helena", "luna", "orion", "odysseus", "theia", "hyperion"];
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 const str = (v, max = 200) => (typeof v === "string" ? v.trim().slice(0, max) : "");
@@ -16,8 +19,14 @@ const str = (v, max = 200) => (typeof v === "string" ? v.trim().slice(0, max) : 
 async function transcribe(env, b64) {
   if (env.STT_MOCK) return env.STT_MOCK;
   if (!env.AI) throw new Error("Speech isn't set up on this board yet.");
-  const out = await env.AI.run(WHISPER, { audio: b64, language: "en", vad_filter: true });
-  return String(out?.text || "").trim();
+  try {
+    const out = await env.AI.run(WHISPER, { audio: b64, language: "en", vad_filter: true });
+    return String(out?.text || "").trim();
+  } catch (e) {
+    const m = String(e?.message || e);
+    if (/neuron|limit|quota|429/i.test(m)) throw new Error("Cloudflare's free speech allowance for today has run out. Type instead, or try again tomorrow.");
+    throw new Error("Couldn't turn that into words (" + m.slice(0, 100) + "). Try again or type instead.");
+  }
 }
 
 // ---- What the board knows, for Claude's instructions
@@ -273,6 +282,28 @@ export async function handleAsk(request, env) {
   }
 }
 
+// POST /api/speak: Claude's reply as natural-sounding speech (MP3)
+export async function handleSpeak(request, env) {
+  if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
+  let b;
+  try { b = await request.json(); } catch { return json({ error: "Bad request" }, 400); }
+  const text = str(b.text, 800);
+  const settings = await getSettings(env.DB);
+  const voice = VOICES.includes(b.voice) ? b.voice : VOICES.includes(settings.claudeVoice) ? settings.claudeVoice : "pandora";
+  if (!text) return json({ error: "Nothing to say." }, 400);
+  if (!env.AI) return json({ error: "Voices aren't set up on this board." }, 501);
+  try {
+    const out = await env.AI.run(AURA, { text, speaker: voice, encoding: "mp3" });
+    let body = out;
+    if (out && typeof out === "object" && !(out instanceof ReadableStream) && out.audio) {
+      body = Uint8Array.from(atob(out.audio), (c) => c.charCodeAt(0));
+    }
+    return new Response(body, { headers: { "content-type": "audio/mpeg", "cache-control": "no-store" } });
+  } catch (e) {
+    return json({ error: "Voice unavailable: " + String(e?.message || e).slice(0, 100) }, 502);
+  }
+}
+
 // Parent actions from Settings → Claude
 export async function claudeSettings(env, settings, b) {
   const db = env.DB;
@@ -288,6 +319,7 @@ export async function claudeSettings(env, settings, b) {
   }
   if ("model" in b && MODELS[b.model]) next.claudeModel = b.model;
   if ("search" in b) next.claudeSearch = !!b.search;
+  if ("voice" in b && (b.voice === "device" || VOICES.includes(b.voice))) next.claudeVoice = b.voice;
   if (b.remove) { await db.prepare("DELETE FROM meta WHERE key = 'claude_key'").run(); next.claudeOn = false; }
   await setMeta(db, "settings", JSON.stringify(next));
   return {};
