@@ -26,6 +26,7 @@ const I = {
   x: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>',
   cal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>',
   star: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.8-5.2-2.8-5.2 2.8 1-5.8-4.3-4.1 5.9-.8z"/></svg>',
+  bell: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0M12 3v2"/></svg>',
   timer: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13.5" r="7.5"/><path d="M12 9.5v4l2.5 1.5M9.5 2.5h5M18.5 6.5l1.5-1.5"/></svg>',
   list: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1.2" fill="currentColor"/><circle cx="4.5" cy="12" r="1.2" fill="currentColor"/><circle cx="4.5" cy="18" r="1.2" fill="currentColor"/></svg>',
 };
@@ -352,6 +353,9 @@ const auroraCredit = () => `<span class="aw-badge" style="--aw:${EX.aurora.statu
 
 function stripItems(now = new Date()) {
   const out = [];
+  for (const r of dueReminders()) {
+    out.push({ cls: "alert remind-chip", html: `<span class="em">🔔</span>${esc(r.text)} <button class="chip-done" data-act="reminder-done" data-id="${esc(r.id)}">Done</button>` });
+  }
   const b = nextBins(now);
   if (b) out.push({ cls: `bin ${b.tone}`, html: `<span class="bin-dots">${b.bins.map((x) => `<i style="--b:${BIN_COLOURS[x] || "#888"}"></i>`).join("")}</span>${esc(b.label)} <b>${esc(b.when)}</b>` });
   const k = nextKit(now);
@@ -852,7 +856,57 @@ function tickTimers() {
     $(`[data-timer="${t.id}"]`)?.classList.toggle("done", left <= 0);
   }
   const ringing = liveTimers().filter((t) => t.ends_at <= now);
-  if (ringing.length) showRing(ringing); else hideRing();
+  const due = ringing.length ? [] : dueReminders().filter((r) => r.ring);
+  if (ringing.length) showRing(ringing); else if (due.length) showReminderRing(due); else hideRing();
+}
+
+/* ---------------- Regular reminders ---------------- */
+const snoozed = {};             // reminder id -> snoozed until (ms), on this device only
+const remindLocal = new Set();  // ticked off here, before the server confirms
+const RING_FOR = 2 * 3600e3;    // the alarm screen shows for up to two hours, then it's just a chip
+
+// Today's reminders whose time has come and that nobody has ticked off yet
+function dueReminders(now = new Date()) {
+  const list = S?.settings?.reminders || [];
+  if (!list.length) return [];
+  const day = isoDay(now), wd = String(mondayIndex(now));
+  const done = new Set((S.remindersDone || []).filter((d) => d.day === day).map((d) => d.rid));
+  return list.filter((r) => r.days.includes(wd) && !done.has(r.id) && !remindLocal.has(r.id + day)).map((r) => {
+    const [h, m] = r.time.split(":").map(Number);
+    const at = new Date(now); at.setHours(h, m, 0, 0);
+    const since = now - at;
+    return { ...r, day, at, since, ring: since >= 0 && since < RING_FOR && !(snoozed[r.id] > +now) };
+  }).filter((r) => r.since >= 0);
+}
+
+async function reminderDone(list) {
+  for (const r of list) remindLocal.add(r.id + r.day);
+  hideRing(); renderStrip();
+  for (const r of list) await act("reminder.done", { id: r.id, day: r.day }, { quiet: true });
+}
+
+function showReminderRing(list) {
+  let el = $("#ring");
+  const key = "r:" + list.map((r) => r.id).join(",");
+  if (!el) { el = document.createElement("div"); el.id = "ring"; el.setAttribute("role", "alertdialog"); document.body.appendChild(el); }
+  if (key !== ringingKey) {
+    ringingKey = key;
+    el.classList.add("remind");
+    el.innerHTML = `<div class="ring-box">${I.bell}<p class="ring-kicker">Reminder</p><h2>${list.map((r) => esc(r.text)).join("<br>")}</h2>
+      <div class="ring-btns"><button class="pill-btn quiet" data-ring="snooze">Remind me in 10 minutes</button>
+      <button class="pill-btn yellow" data-ring="done">Done</button></div>
+      <p class="ring-sound" hidden>Tap anywhere to hear the alarm</p></div>`;
+    el.onclick = (e) => {
+      unlockAudio();
+      const r = e.target.closest("[data-ring]")?.dataset.ring;
+      if (r === "done") reminderDone(list);
+      if (r === "snooze") { for (const x of list) snoozed[x.id] = Date.now() + 10 * 60e3; hideRing(); renderStrip(); }
+    };
+  }
+  if (idleOn) stopIdle();
+  // keeps chiming for the first minute, then once a minute for half an hour, then stays quiet on screen
+  const since = Math.min(...list.map((r) => r.since));
+  if (since < 60e3 || (since < 30 * 60e3 && Date.now() - lastChime > 60e3)) chime();
 }
 async function stopTimer(tid) {
   silenced.add(tid);
@@ -885,7 +939,7 @@ function showRing(list) {
   if (idleOn) stopIdle();
   chime();
 }
-function hideRing() { $("#ring")?.remove(); ringingKey = ""; }
+function hideRing() { if ($("#ring")) { $("#ring").remove(); } ringingKey = ""; }
 
 let audioCtx = null, lastChime = 0;
 function unlockAudio() {
@@ -1132,6 +1186,7 @@ document.addEventListener("click", async (e) => {
   if (a === "todo-del") { await act("todo.delete", { id: b.dataset.id }); return; }
   if (a === "todo-add") { addTodoSheet(); return; }
   if (a === "event-add") { addEventSheet(b.dataset.day); return; }
+  if (a === "reminder-done") { reminderDone(dueReminders().filter((r) => r.id === b.dataset.id)); return; }
   if (a === "approve-all") {
     const ids = S.completions.filter((c) => c.status === "pending").map((c) => c.id);
     if (await act("chore.approve", { ids }, { needPin: true })) toast(ids.length > 1 ? "Chores approved" : "Chore approved");
@@ -1187,7 +1242,7 @@ async function openSettings(which) {
 }
 function closeSettings() { $(".settings")?.remove(); SP = null; refreshCalendar(); }
 
-const TABS = [["family", "Family"], ["chores", "Chores"], ["money", "Pocket money"], ["calendars", "Calendars"], ["photos", "Photos"], ["screen", "Screen"], ["reminders", "Bins and dates"], ["siri", "Siri"], ["security", "PIN and devices"]];
+const TABS = [["family", "Family"], ["chores", "Chores"], ["money", "Pocket money"], ["calendars", "Calendars"], ["photos", "Photos"], ["screen", "Screen"], ["reminders", "Reminders and dates"], ["siri", "Siri"], ["security", "PIN and devices"]];
 
 function renderSettings() {
   const wrap = $(".settings");
@@ -1212,6 +1267,13 @@ function kitRow(k = { who: "", what: "", days: "" }) {
     <div class="chips" data-group="kitdays">${DAY_NAMES.slice(0, 5).map((d, i) => `<button class="chip" data-v="${i}" aria-pressed="${k.days.includes(String(i))}">${d}</button>`).join("")}</div>
     <button class="small-btn danger" data-x="rem-del" aria-label="Remove">Remove</button></div>`;
 }
+function reminderRow(r = { id: "", text: "", time: "08:00", days: "" }) {
+  return `<div class="row rem-row reminder-row" data-rid="${esc(r.id)}">
+    <input class="input" data-f="text" value="${esc(r.text)}" maxlength="80" placeholder="Pick school meal choices" aria-label="Reminder">
+    <input class="input" data-f="time" type="time" value="${esc(r.time)}" step="300" aria-label="Time">
+    <div class="chips" data-group="remdays">${DAY_NAMES.map((d, i) => `<button class="chip" data-v="${i}" aria-pressed="${r.days.includes(String(i))}">${d}</button>`).join("")}</div>
+    <button class="small-btn danger" data-x="rem-del" aria-label="Remove">Remove</button></div>`;
+}
 function dateRow(d = { name: "", date: "", kind: "birthday" }) {
   const [mm, dd] = (d.date || "-").split("-");
   return `<div class="row rem-row date-row">
@@ -1234,7 +1296,11 @@ const PANES = {
       binStatus = !b ? `<p class="meta">Checking bin days…</p>`
         : `${b.error ? `<p class="err">${esc(b.error)}${b.stale ? " Showing the last dates it gave." : ""}</p>` : ""}${next ? `<ul class="bin-list">${next}</ul>${b.street ? `<p class="meta">From the Leeds Bins app's lookup for ${esc(b.street)}.</p>` : ""}` : ""}`;
     }
-    return `<h3>Bins and dates</h3><p class="lead">These show along the top of the board and on the screensaver.</p>
+    return `<h3>Reminders and dates</h3><p class="lead">These show along the top of the board and on the screensaver.</p>
+      <h4 class="sub">Regular reminders</h4>
+      <p class="lead">At the time, the board sounds an alarm and shows the reminder. It stays at the top until someone taps Done.</p>
+      <div id="reminder-rows">${(s.reminders || []).map(reminderRow).join("")}</div>
+      <button class="small-btn" data-x="reminder-add">Add a reminder</button>
       <h4 class="sub">Bin days</h4>
       <div class="form-card">
         <label class="field"><span>Postcode</span><input class="input" id="s-bins" value="${esc(s.binsPostcode || "")}" maxlength="10" placeholder="LS26 8WZ" autocapitalize="characters" style="max-width:12em"></label>
@@ -1245,7 +1311,7 @@ const PANES = {
       <p class="lead">Shows the day's kit until 3:30pm, then the next school day's.</p>
       <datalist id="people-list">${(S.people || []).map((p) => `<option value="${esc(p.name)}">`).join("")}</datalist>
       <div id="kit-rows">${(s.kit || []).map(kitRow).join("")}</div>
-      <button class="small-btn" data-x="kit-add">Add a reminder</button>
+      <button class="small-btn" data-x="kit-add">Add something to take</button>
       <h4 class="sub">Birthdays and countdowns</h4>
       <p class="lead">The board shows the next birthday, plus any countdowns.</p>
       <div id="date-rows">${(s.dates || []).map(dateRow).join("")}</div>
@@ -1553,6 +1619,7 @@ document.addEventListener("click", async (e) => {
         if (r) { SP = r.state.settings; renderSettings(); toast("Signed out of iCloud"); refreshCalendar(true); }
       });
       break;
+    case "reminder-add": $("#reminder-rows").insertAdjacentHTML("beforeend", reminderRow()); $("#reminder-rows .rem-row:last-child [data-f=text]").focus(); break;
     case "kit-add": $("#kit-rows").insertAdjacentHTML("beforeend", kitRow()); $("#kit-rows .rem-row:last-child [data-f=who]").focus(); break;
     case "date-add": $("#date-rows").insertAdjacentHTML("beforeend", dateRow()); $("#date-rows .rem-row:last-child [data-f=name]").focus(); break;
     case "rem-del": btn.closest(".rem-row").remove(); break;
@@ -1564,12 +1631,15 @@ document.addEventListener("click", async (e) => {
         const max = new Date(2024, +month, 0).getDate();   // a leap year, so 29 February is allowed
         return { name: $('[data-f="name"]', r).value.trim(), date: day >= 1 && day <= max ? `${month}-${pad2(day)}` : "", kind: $('[data-f="kind"]', r).value };
       }).filter((d) => d.name || d.date);
+      const reminders = $$(".reminder-row").map((r) => ({ id: r.dataset.rid || undefined, text: $('[data-f="text"]', r).value.trim(), time: $('[data-f="time"]', r).value,
+        days: $$('.chip[aria-pressed="true"]', r).map((c) => c.dataset.v).join("") })).filter((r) => r.text);
       const err = $("#rem-err");
+      if (reminders.some((r) => !r.time || !r.days)) { err.textContent = "Each reminder needs a time and at least one day."; return; }
       if (kit.some((k) => !k.what || !k.days)) { err.textContent = "Each reminder needs what to take and at least one day."; return; }
       if (dates.some((d) => !d.name || !d.date)) { err.textContent = "Each date needs a name and a real day of the month."; return; }
       const pc0 = (SP || S.settings).binsPostcode || "";
       const postcode = $("#s-bins").value.trim().toUpperCase();
-      if (await saveSettings({ binsPostcode: postcode, kit, dates })) {
+      if (await saveSettings({ binsPostcode: postcode, reminders, kit, dates })) {
         toast("Saved");
         renderStrip();
         if (postcode.replace(/\s/g, "") !== pc0.replace(/\s/g, "")) { EX = null; renderSettings(); await refreshExtras(true); renderSettings(); }

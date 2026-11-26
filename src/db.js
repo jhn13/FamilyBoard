@@ -11,6 +11,7 @@ export const DEFAULT_SETTINGS = {
   nightSky: "aurora",
   binsPostcode: "",
   kit: [],
+  reminders: [],
   dates: [],
   nightStart: "22:00",
   nightEnd: "06:30",
@@ -34,6 +35,7 @@ export async function ensureSchema(db) {
     ),
     db.prepare("CREATE TABLE IF NOT EXISTS payouts (id TEXT PRIMARY KEY, person_id TEXT NOT NULL, amount INTEGER NOT NULL, created TEXT)"),
     db.prepare("CREATE TABLE IF NOT EXISTS timers (id TEXT PRIMARY KEY, label TEXT, ends_at INTEGER NOT NULL, duration INTEGER NOT NULL, created TEXT, dismissed INTEGER NOT NULL DEFAULT 0)"),
+    db.prepare("CREATE TABLE IF NOT EXISTS reminder_done (rid TEXT NOT NULL, day TEXT NOT NULL, done_at TEXT, PRIMARY KEY (rid, day))"),
     db.prepare("CREATE TABLE IF NOT EXISTS todos (id TEXT PRIMARY KEY, text TEXT NOT NULL, person_id TEXT, done INTEGER NOT NULL DEFAULT 0, created TEXT, done_at TEXT)"),
   ]);
   ready = true;
@@ -81,6 +83,11 @@ export async function getSettings(db) {
       { name: "Daddy", date: "01-13", kind: "birthday" },
     ];
     s.v = 3;
+  }
+  // v4 (Nov 2026): regular reminders that sound on the board.
+  if (!(s.v >= 4)) {
+    s.reminders ??= [{ id: "meals", text: "Pick school meal choices", time: "08:00", days: "0" }];
+    s.v = 4;
   }
   return { ...DEFAULT_SETTINGS, ...s };
 }

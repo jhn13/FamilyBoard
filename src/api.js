@@ -3,7 +3,7 @@ import { json, id, nowIso, getSettings, getMeta, setMeta, localDay, addDays, DEF
 import { checkPin, setPin, validPin } from "./auth.js";
 import { discover, addEvent } from "./caldav.js";
 
-export const BUILD = "2026-11-22.1";
+export const BUILD = "2026-11-26.1";
 
 const COLOURS = ["#F0648A", "#2E9BE6", "#F2B320", "#2DB56B", "#8C62E8", "#F5823A"];
 const str = (v, max = 120) => (typeof v === "string" ? v.trim().slice(0, max) : "");
@@ -69,6 +69,7 @@ export async function state(env, { parent = false } = {}) {
     payouts: payouts.results,
     todos: todos.results,
     timers: timers.results,
+    remindersDone: (await db.prepare("SELECT rid, day FROM reminder_done WHERE day >= ?").bind(addDays(today.iso, -1)).all()).results,
     serverNow: Date.now(),
     voice: parent ? (await db.prepare("SELECT value FROM meta WHERE key = 'voice_key'").first())?.value || null : undefined,
   };
@@ -83,7 +84,7 @@ function mergeCals(found, old) {
 }
 
 // Actions anyone on a remembered device can do (kids included).
-const OPEN = new Set(["todo.add", "todo.toggle", "todo.delete", "chore.done", "chore.undo", "pin.check", "timer.start", "timer.add", "timer.stop", "event.add"]);
+const OPEN = new Set(["todo.add", "todo.toggle", "todo.delete", "chore.done", "chore.undo", "pin.check", "timer.start", "timer.add", "timer.stop", "event.add", "reminder.done"]);
 
 export async function handleDo(request, env) {
   const db = env.DB;
@@ -140,6 +141,14 @@ export async function handleDo(request, env) {
         const ends = Math.max(t.ends_at, Date.now()) + secs * 1000;
         await db.prepare("UPDATE timers SET ends_at = ?, duration = duration + ?, dismissed = 0 WHERE id = ?").bind(ends, secs, str(b.id, 40)).run();
       }
+      break;
+    }
+    case "reminder.done": {
+      // Ticks off today's (or a given day's) reminder on every device
+      const r = (settings.reminders || []).find((x) => x.id === str(b.id, 40));
+      if (!r) return json({ error: "That reminder has gone." }, 400);
+      const day = /^\d{4}-\d{2}-\d{2}$/.test(b.day || "") ? b.day : localDay(settings.tz).iso;
+      await db.prepare("INSERT OR IGNORE INTO reminder_done (rid, day, done_at) VALUES (?, ?, ?)").bind(r.id, day, nowIso()).run();
       break;
     }
     case "timer.stop":
@@ -340,6 +349,14 @@ export async function handleDo(request, env) {
           what: str(k.what, 40),
           days: [...new Set(String(k.days || "").replace(/[^0-6]/g, ""))].sort().join(""),
         })).filter((k) => k.what && k.days);
+      }
+      if (Array.isArray(s.reminders)) {
+        next.reminders = s.reminders.slice(0, 40).map((r) => ({
+          id: /^[\w-]{1,40}$/.test(r.id || "") ? r.id : id(),
+          text: str(r.text, 80),
+          time: /^([01]\d|2[0-3]):[0-5]\d$/.test(r.time || "") ? r.time : "",
+          days: [...new Set(String(r.days || "").replace(/[^0-6]/g, ""))].sort().join(""),
+        })).filter((r) => r.text && r.time && r.days);
       }
       if (Array.isArray(s.dates)) {
         next.dates = s.dates.slice(0, 30).map((d) => ({

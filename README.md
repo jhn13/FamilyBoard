@@ -37,3 +37,7 @@ Anyone can then tap Add on the calendar (or in the month view) to put an event i
 ## Bins, kit and countdowns
 
 Settings → Bins and dates. Bin days come from the Leeds Bins app's public lookup (bins.azurewebsites.net, the same source Home Assistant uses) by postcode, cached for 6 hours, with the last good dates kept if it's down. Kit reminders show the day's items until 3:30pm, then the next school day's. The strip shows the next birthday plus any countdowns. At night the screensaver adds bins going out, tomorrow's kit, the moon phase, sunrise and any AuroraWatch UK amber or red alert (Lancaster University; non-commercial use, credited on screen).
+
+## Regular reminders
+
+Settings → Reminders and dates. Each reminder has a time and days of the week. At the time the board wakes, shows the reminder full screen and chimes (continuously for a minute, then once a minute for half an hour). Snooze is per device; Done is shared, so it's ticked off everywhere. The full-screen alarm stops after two hours, and the reminder then stays as a chip in the strip until someone taps Done or the day ends.
