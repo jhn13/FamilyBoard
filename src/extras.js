@@ -79,7 +79,7 @@ async function loadAurora(env) {
   return cached("aurora", 300, async () => {
     for (const url of env.AURORA_URL ? [env.AURORA_URL] : AURORA) {
       try {
-        const res = await fetch(url, { headers: { "user-agent": "FamilyBoard/1.0 (home kitchen display)", referer: "https://familyboard.joshnaylor.workers.dev/" } });
+        const res = await fetch(url, { headers: { "user-agent": "FamilyBoard/1.0 (home kitchen display)", referer: "https://familyboard.leodis.workers.dev/" } });
         if (!res.ok) continue;
         const xml = await res.text();
         const m = /<site_status\b[^>]*\bstatus_id="(green|yellow|amber|red)"/i.exec(xml) || /status_id="(green|yellow|amber|red)"/i.exec(xml);
